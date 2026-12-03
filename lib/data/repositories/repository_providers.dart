@@ -1,0 +1,229 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/playlist.dart';
+import '../../core/models/track.dart';
+import '../../core/network/dio_client.dart';
+import '../../player/player_providers.dart';
+import '../innertube/innertube_service.dart';
+import '../innertube/stream_resolver.dart';
+import '../innertube/ytm_auth_service.dart';
+import '../local/settings_service.dart';
+import 'library_repository.dart';
+import 'music_repository.dart';
+
+final innerTubeServiceProvider = Provider<InnerTubeService>((ref) {
+  final authNotifier = ref.read(ytmAuthProvider.notifier);
+  return InnerTubeService(
+    dio: DioClient.createInnerTubeDio(
+      authHeadersBuilder: authNotifier.buildAuthHeaders,
+    ),
+  );
+});
+
+final streamResolverProvider = Provider<StreamResolver>((ref) {
+  final resolver = StreamResolver(
+    cookieBuilder: () => ref.read(ytmAuthProvider).cookie,
+  );
+  ref.onDispose(resolver.dispose);
+  return resolver;
+});
+
+final playbackErrorProvider = StateProvider<String?>((ref) => null);
+
+final musicRepositoryProvider = Provider<MusicRepository>((ref) {
+  return MusicRepository(
+    innerTube: ref.watch(innerTubeServiceProvider),
+    streamResolver: ref.watch(streamResolverProvider),
+    database: ref.watch(databaseProvider),
+  );
+});
+
+final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
+  return LibraryRepository(
+    database: ref.watch(databaseProvider),
+    streamResolver: ref.watch(streamResolverProvider),
+  );
+});
+
+final selectedMoodProvider = StateProvider<String>((ref) => 'All');
+
+final homeFeedProvider = FutureProvider<List<HomeSection>>((ref) async {
+  // Re-fetch personalized home feed whenever auth state changes.
+  ref.watch(ytmAuthProvider.select((s) => s.isSignedIn));
+  final mood = ref.watch(selectedMoodProvider);
+  final repo = ref.watch(musicRepositoryProvider);
+  if (mood == 'All') {
+    return repo.getHomeFeed();
+  }
+  final results = await repo.search('$mood music mix');
+  return [
+    if (results.songs.isNotEmpty)
+      HomeSection(
+        title: '$mood Quick Picks',
+        subtitle: 'CURATED FOR YOUR MOOD',
+        tracks: results.songs,
+      ),
+    if (results.playlists.isNotEmpty || results.albums.isNotEmpty)
+      HomeSection(
+        title: '$mood Mixes & Albums',
+        items: [...results.playlists, ...results.albums],
+      ),
+  ];
+});
+
+final exploreFilterProvider = StateProvider<String?>((ref) => null);
+
+final exploreFeedProvider = FutureProvider<List<HomeSection>>((ref) async {
+  final filter = ref.watch(exploreFilterProvider);
+  final repo = ref.watch(musicRepositoryProvider);
+  if (filter == 'new_releases') {
+    final sections = await repo.getBrowseSections('FEmusic_new_releases');
+    if (sections.isNotEmpty) return sections;
+  } else if (filter == 'charts') {
+    final sections = await repo.getBrowseSections('FEmusic_charts');
+    if (sections.isNotEmpty) return sections;
+  }
+  return repo.getExploreFeed();
+});
+
+final searchQueryProvider = StateProvider<String>((ref) => '');
+
+final searchResultsProvider = FutureProvider<SearchResults>((ref) async {
+  final query = ref.watch(searchQueryProvider).trim();
+  if (query.isEmpty) return const SearchResults();
+  return ref.watch(musicRepositoryProvider).search(query);
+});
+
+final likedTracksProvider = StreamProvider<List<Track>>((ref) {
+  return ref.watch(libraryRepositoryProvider).watchLikedTracks();
+});
+
+final downloadedTracksProvider = StreamProvider<List<Track>>((ref) {
+  return ref.watch(libraryRepositoryProvider).watchDownloadedTracks();
+});
+
+final localTracksProvider = StreamProvider<List<Track>>((ref) {
+  return ref.watch(libraryRepositoryProvider).watchLocalTracks();
+});
+
+final playHistoryProvider = StreamProvider<List<Track>>((ref) {
+  return ref.watch(libraryRepositoryProvider).watchHistory();
+});
+
+final playlistsProvider = StreamProvider<List<PlaylistModel>>((ref) {
+  return ref.watch(libraryRepositoryProvider).watchPlaylists();
+});
+
+final playlistTracksProvider =
+    StreamProvider.family<List<Track>, String>((ref, playlistId) {
+  return ref.watch(libraryRepositoryProvider).watchPlaylistTracks(playlistId);
+});
+
+/// Coordinates YouTube Music account library syncing into local Drift DB.
+final ytmSyncControllerProvider = Provider<YtmSyncController>((ref) {
+  return YtmSyncController(ref);
+});
+
+class YtmSyncController {
+  YtmSyncController(this._ref);
+  final Ref _ref;
+
+  Future<({int likedCount, int playlistCount})> syncLibrary() async {
+    final auth = _ref.read(ytmAuthProvider);
+    if (!auth.isSignedIn) {
+      return (likedCount: 0, playlistCount: 0);
+    }
+
+    final authNotifier = _ref.read(ytmAuthProvider.notifier);
+    final innerTube = _ref.read(innerTubeServiceProvider);
+    final db = _ref.read(databaseProvider);
+
+    authNotifier.setSyncing(true);
+    try {
+      final accountName = await innerTube.fetchAccountName();
+      if (accountName.isNotEmpty) {
+        await authNotifier.setAccountName(accountName);
+      }
+
+      final likedSongs = await innerTube.fetchLikedSongs();
+      for (final track in likedSongs) {
+        await db.setLiked(track, true);
+      }
+
+      final playlists = await innerTube.fetchLibraryPlaylists();
+      var syncedPlaylists = 0;
+      for (final pl in playlists) {
+        if (pl.id == 'VLLM' || pl.id == 'LM') continue;
+        final tracks = await innerTube.fetchBrowseTracks(pl.id);
+        await db.upsertPlaylistWithTracks(
+          id: 'ytm_${pl.id}',
+          name: pl.title,
+          description: pl.subtitle,
+          artworkUrl: pl.artworkUrl,
+          tracks: tracks,
+        );
+        syncedPlaylists++;
+      }
+
+      _ref.invalidate(homeFeedProvider);
+      return (likedCount: likedSongs.length, playlistCount: syncedPlaylists);
+    } finally {
+      authNotifier.setSyncing(false);
+    }
+  }
+}
+
+/// Helper provider exposing playback actions wired to stream resolution & history.
+final playbackControllerProvider = Provider<PlaybackController>((ref) {
+  return PlaybackController(ref);
+});
+
+class PlaybackController {
+  PlaybackController(this._ref);
+  final Ref _ref;
+
+  Future<void> playQueue(List<Track> tracks, {int initialIndex = 0}) async {
+    if (tracks.isEmpty) return;
+    _ref.read(playbackErrorProvider.notifier).state = null;
+
+    final handler = _ref.read(audioHandlerProvider);
+    final preferOpus = _ref.read(settingsProvider).preferOpusHighQuality;
+    final musicRepo = _ref.read(musicRepositoryProvider);
+    final libraryRepo = _ref.read(libraryRepositoryProvider);
+    final resolver = _ref.read(streamResolverProvider);
+
+    handler.onResolveStream = (track) => musicRepo.resolvePlayableTrack(
+          track,
+          preferOpus: preferOpus,
+          forceRefresh: false,
+        );
+
+    final safeIdx = initialIndex.clamp(0, tracks.length - 1);
+    final target = tracks[safeIdx];
+    final resolvedTarget = await musicRepo.resolvePlayableTrack(
+      target,
+      preferOpus: preferOpus,
+    );
+
+    if (resolvedTarget == null) {
+      _ref.read(playbackErrorProvider.notifier).state =
+          resolver.lastError ?? 'Unable to play "${target.title}".';
+      return;
+    }
+
+    final updatedTracks = List<Track>.from(tracks);
+    updatedTracks[safeIdx] = resolvedTarget;
+    await libraryRepo.recordPlayHistory(resolvedTarget);
+
+    try {
+      await handler.setQueueAndPlay(updatedTracks, initialIndex: safeIdx);
+    } catch (e) {
+      _ref.read(playbackErrorProvider.notifier).state =
+          'Playback failed for "${target.title}".';
+    }
+  }
+
+  Future<void> playSingle(Track track) async {
+    await playQueue([track], initialIndex: 0);
+  }
+}
