@@ -21,6 +21,8 @@ class Track {
     this.isLiked = false,
     this.isDownloaded = false,
     this.paletteColors = const [],
+    this.streamSizeBytes,
+    this.streamMimeType,
   });
 
   final String id;
@@ -40,6 +42,8 @@ class Track {
   final bool isLiked;
   final bool isDownloaded;
   final List<int> paletteColors;
+  final int? streamSizeBytes;
+  final String? streamMimeType;
 
   String get qualityBadge {
     final sampleKhz = (sampleRateHz / 1000).toStringAsFixed(
@@ -117,6 +121,8 @@ class Track {
     bool? isLiked,
     bool? isDownloaded,
     List<int>? paletteColors,
+    int? streamSizeBytes,
+    String? streamMimeType,
   }) {
     return Track(
       id: id ?? this.id,
@@ -136,6 +142,8 @@ class Track {
       isLiked: isLiked ?? this.isLiked,
       isDownloaded: isDownloaded ?? this.isDownloaded,
       paletteColors: paletteColors ?? this.paletteColors,
+      streamSizeBytes: streamSizeBytes ?? this.streamSizeBytes,
+      streamMimeType: streamMimeType ?? this.streamMimeType,
     );
   }
 

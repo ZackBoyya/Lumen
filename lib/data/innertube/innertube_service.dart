@@ -90,17 +90,59 @@ class InnerTubeService {
     }
   }
 
-  Future<List<Track>> fetchBrowseTracks(String browseId) async {
+  Future<List<Track>> fetchBrowseTracks(
+    String browseId, {
+    bool isWatchPlaylist = false,
+  }) async {
+    if (isWatchPlaylist) {
+      final nextTracks = await fetchWatchPlaylist(browseId);
+      if (nextTracks.isNotEmpty) return nextTracks;
+    }
+
+    final normalizedId =
+        (!browseId.startsWith('VL') &&
+                !browseId.startsWith('MPREb_') &&
+                !browseId.startsWith('UC') &&
+                !browseId.startsWith('FE') &&
+                (browseId.startsWith('PL') ||
+                    browseId.startsWith('OLAK') ||
+                    browseId.startsWith('RD')))
+            ? 'VL$browseId'
+            : browseId;
+
     final response = await _dio.post<Map<String, dynamic>>(
       '/browse',
       data: <String, dynamic>{
         'context': DioClient.innerTubeContext,
-        'browseId': browseId,
+        'browseId': normalizedId,
       },
     );
     final data = response.data;
     if (data == null) return const [];
-    return InnerTubeParsers.parseBrowseTracks(data);
+    final tracks = InnerTubeParsers.parseBrowseTracks(data);
+    if (tracks.isEmpty && !isWatchPlaylist) {
+      return fetchWatchPlaylist(browseId);
+    }
+    return tracks;
+  }
+
+  Future<List<Track>> fetchWatchPlaylist(String playlistId) async {
+    try {
+      final cleanId =
+          playlistId.startsWith('VL') ? playlistId.substring(2) : playlistId;
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/next',
+        data: <String, dynamic>{
+          'context': DioClient.innerTubeContext,
+          'playlistId': cleanId,
+        },
+      );
+      final data = response.data;
+      if (data == null) return const [];
+      return InnerTubeParsers.parseUpNextTracks(data);
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<List<Track>> fetchUpNext(String videoId) async {

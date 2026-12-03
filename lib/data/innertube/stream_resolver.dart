@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../core/models/track.dart';
+import 'local_stream_proxy.dart';
 
 class _CachedStream {
   const _CachedStream({required this.track, required this.expiresAt});
@@ -37,20 +39,30 @@ class _CookieHttpClient extends http.BaseClient {
 }
 
 /// Resolves direct audio-only streams (`opus`/`m4a`) via `youtube_explode_dart`
-/// with optional authenticated cookie injection and URL refresh handling.
+/// and serves them through [LocalStreamProxy] so ExoPlayer never hits 403/header issues.
 class StreamResolver {
   StreamResolver({
     YoutubeExplode? yt,
-    String Function()? cookieBuilder,
-  }) : _yt = yt ??
-            YoutubeExplode(
-              httpClient: YoutubeHttpClient(_CookieHttpClient(cookieBuilder)),
-            );
+    this._cookieBuilder,
+  }) : _ytOverride = yt;
 
-  final YoutubeExplode _yt;
+  final String Function()? _cookieBuilder;
+  final YoutubeExplode? _ytOverride;
+  YoutubeHttpClient? _httpClient;
+  YoutubeExplode? _ytInstance;
+  LocalStreamProxy? _proxyInstance;
+
   final Map<String, _CachedStream> _cache = {};
   String? lastError;
   bool lastWasRateLimited = false;
+
+  YoutubeHttpClient get httpClient =>
+      _httpClient ??= YoutubeHttpClient(_CookieHttpClient(_cookieBuilder));
+
+  YoutubeExplode get _yt =>
+      _ytInstance ??= _ytOverride ?? YoutubeExplode(httpClient: httpClient);
+
+  LocalStreamProxy get _proxy => _proxyInstance ??= LocalStreamProxy(yt: _yt);
 
   Future<Track?> resolveTrackStream(
     Track track, {
@@ -66,36 +78,69 @@ class StreamResolver {
 
     if (!forceRefresh) {
       final cached = _cache[track.id];
-      if (cached != null && !cached.isExpired) {
+      final cachedUrl = cached?.track.audioUrl ?? '';
+      if (cached != null &&
+          !cached.isExpired &&
+          _proxyInstance != null &&
+          cachedUrl.startsWith('http://127.0.0.1:')) {
+        debugPrint('StreamResolver (cached): ${track.id} -> $cachedUrl');
         return cached.track;
       }
     }
 
     try {
-      final manifest = await _yt.videos.streamsClient.getManifest(track.id);
-      final audioStreams = manifest.audioOnly.toList();
-      if (audioStreams.isEmpty) {
-        lastError = 'No audio-only streams available for "${track.title}".';
+      final clientsToTry = <List<YoutubeApiClient>>[
+        [YoutubeApiClient.androidSdkless],
+        [YoutubeApiClient.androidVr],
+        [YoutubeApiClient.ios],
+        [YoutubeApiClient.tv],
+        [YoutubeApiClient.android],
+      ];
+
+      AudioOnlyStreamInfo? best;
+      for (final clients in clientsToTry) {
+        try {
+          final manifest = await _yt.videos.streamsClient.getManifest(
+            track.id,
+            ytClients: clients,
+          );
+          final audioStreams = manifest.audioOnly.toList();
+          if (audioStreams.isEmpty) continue;
+
+          audioStreams.sort((a, b) {
+            final aIsOpus = a.codec.mimeType.contains('webm');
+            final bIsOpus = b.codec.mimeType.contains('webm');
+            if (preferOpus && aIsOpus != bIsOpus) {
+              return aIsOpus ? -1 : 1;
+            }
+            return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+          });
+
+          best = audioStreams.first;
+          break;
+        } on RequestLimitExceededException {
+          rethrow;
+        } catch (_) {
+          continue;
+        }
+      }
+
+      if (best == null) {
+        lastError = 'No playable audio streams available for "${track.title}".';
         return null;
       }
 
-      audioStreams.sort((a, b) {
-        final aIsOpus = a.codec.mimeType.contains('webm');
-        final bIsOpus = b.codec.mimeType.contains('webm');
-        if (preferOpus && aIsOpus != bIsOpus) {
-          return aIsOpus ? -1 : 1;
-        }
-        return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
-      });
-
-      final best = audioStreams.first;
+      final proxyUri = await _proxy.registerAndGetUri(best);
+      debugPrint(
+        'StreamResolver: ${track.id} -> ${best.codec.mimeType} ${best.bitrate} client=${best.url.queryParameters['c']} size=${best.size.totalBytes} proxy=$proxyUri',
+      );
       final isOpus = best.codec.mimeType.contains('webm');
       final codecName = isOpus ? 'Opus' : 'AAC-LC';
       final sampleRate = isOpus ? 48000 : 44100;
       final kbps = (best.bitrate.bitsPerSecond / 1000).round();
 
       final resolved = track.copyWith(
-        audioUrl: best.url.toString(),
+        audioUrl: proxyUri.toString(),
         codec: codecName,
         bitrateKbps: kbps,
         sampleRateHz: sampleRate,
@@ -103,6 +148,8 @@ class StreamResolver {
         streamSource: isOpus
             ? 'YouTube InnerTube • WebM/Opus'
             : 'YouTube InnerTube • MP4A/AAC',
+        streamSizeBytes: best.size.totalBytes,
+        streamMimeType: best.codec.mimeType,
       );
 
       _cache[track.id] = _CachedStream(
@@ -126,6 +173,7 @@ class StreamResolver {
   }
 
   void dispose() {
-    _yt.close();
+    _proxyInstance?.dispose();
+    _ytInstance?.close();
   }
 }

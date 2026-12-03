@@ -28,8 +28,14 @@ class MusicRepository {
 
   Future<SearchResults> search(String query) => _innerTube.search(query);
 
-  Future<List<Track>> getBrowseTracks(String browseId) =>
-      _innerTube.fetchBrowseTracks(browseId);
+  Future<List<Track>> getBrowseTracks(
+    String browseId, {
+    bool isWatchPlaylist = false,
+  }) =>
+      _innerTube.fetchBrowseTracks(
+        browseId,
+        isWatchPlaylist: isWatchPlaylist,
+      );
 
   Future<List<Track>> getUpNext(String videoId) =>
       _innerTube.fetchUpNext(videoId);

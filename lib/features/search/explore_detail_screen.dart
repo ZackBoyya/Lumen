@@ -6,6 +6,7 @@ import '../../core/models/track.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../data/repositories/repository_providers.dart';
+import 'collection_screen.dart';
 
 final exploreDetailSectionsProvider = FutureProvider.family<List<HomeSection>,
     ({String browseId, String? params})>((ref, query) {
@@ -145,26 +146,13 @@ class _TopArtistsShelf extends ConsumerWidget {
                   _TopArtistRow(
                     rank: start + i + 1,
                     artist: columnItems[i],
-                    onTap: () async {
-                      final item = columnItems[i];
-                      showLumenToast(context, 'Loading ${item.title}...');
-                      var tracks = await ref
-                          .read(musicRepositoryProvider)
-                          .getBrowseTracks(item.id);
-                      if (tracks.isEmpty) {
-                        final res = await ref
-                            .read(musicRepositoryProvider)
-                            .search(item.title);
-                        tracks = res.songs;
-                      }
-                      if (tracks.isNotEmpty) {
-                        await ref
-                            .read(playbackControllerProvider)
-                            .playQueue(tracks);
-                      } else if (context.mounted) {
-                        showLumenToast(
-                            context, 'No tracks found for ${item.title}');
-                      }
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              CollectionScreen(item: columnItems[i]),
+                        ),
+                      );
                     },
                   ),
               ],
@@ -264,16 +252,12 @@ class _DetailBrowseCarousel extends ConsumerWidget {
         itemBuilder: (context, index) {
           final item = items[index];
           return GestureDetector(
-            onTap: () async {
-              showLumenToast(context, 'Loading ${item.title}...');
-              final tracks = await ref
-                  .read(musicRepositoryProvider)
-                  .getBrowseTracks(item.id);
-              if (tracks.isNotEmpty) {
-                await ref.read(playbackControllerProvider).playQueue(tracks);
-              } else if (context.mounted) {
-                showLumenToast(context, 'No tracks found in ${item.title}');
-              }
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => CollectionScreen(item: item),
+                ),
+              );
             },
             child: SizedBox(
               width: 152,

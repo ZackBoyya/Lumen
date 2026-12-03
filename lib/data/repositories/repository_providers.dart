@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/playlist.dart';
@@ -195,7 +196,7 @@ class PlaybackController {
     handler.onResolveStream = (track) => musicRepo.resolvePlayableTrack(
           track,
           preferOpus: preferOpus,
-          forceRefresh: false,
+          forceRefresh: true,
         );
 
     final safeIdx = initialIndex.clamp(0, tracks.length - 1);
@@ -217,9 +218,11 @@ class PlaybackController {
 
     try {
       await handler.setQueueAndPlay(updatedTracks, initialIndex: safeIdx);
-    } catch (e) {
+    } catch (e, st) {
+      resolver.invalidate(target.id);
+      debugPrint('PlaybackController error for "${target.title}": $e\n$st');
       _ref.read(playbackErrorProvider.notifier).state =
-          'Playback failed for "${target.title}".';
+          'Playback failed: $e';
     }
   }
 

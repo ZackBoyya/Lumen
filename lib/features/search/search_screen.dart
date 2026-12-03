@@ -8,6 +8,7 @@ import '../../core/models/track.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../data/repositories/repository_providers.dart';
+import 'collection_screen.dart';
 import 'explore_detail_screen.dart';
 import 'moods_genres_screen.dart';
 
@@ -288,21 +289,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 itemBuilder: (context, index) {
                   final item = section.items[index];
                   return GestureDetector(
-                    onTap: () async {
-                      showLumenToast(context, 'Loading ${item.title}...');
-                      final tracks = await ref
-                          .read(musicRepositoryProvider)
-                          .getBrowseTracks(item.id);
-                      if (tracks.isNotEmpty) {
-                        await ref
-                            .read(playbackControllerProvider)
-                            .playQueue(tracks);
-                      } else if (context.mounted) {
-                        showLumenToast(
-                          context,
-                          'No tracks found in ${item.title}',
-                        );
-                      }
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => CollectionScreen(item: item),
+                        ),
+                      );
                     },
                     child: SizedBox(
                       width: 148,
@@ -477,18 +469,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                   color: LumenColors.textSecondary,
                 ),
               ),
-              onTap: () async {
-                final tracks = await ref
-                    .read(musicRepositoryProvider)
-                    .getBrowseTracks(item.id);
-                if (tracks.isNotEmpty) {
-                  await ref.read(playbackControllerProvider).playQueue(tracks);
-                } else if (mounted) {
-                  showLumenToast(
-                    context,
-                    'No playable tracks in ${item.title}',
-                  );
-                }
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => CollectionScreen(item: item),
+                  ),
+                );
               },
             ),
         ],

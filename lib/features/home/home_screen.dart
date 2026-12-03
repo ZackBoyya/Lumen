@@ -9,6 +9,7 @@ import '../../data/innertube/ytm_auth_service.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../player/player_providers.dart';
 import '../auth/ytm_login_sheet.dart';
+import '../search/collection_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -402,16 +403,12 @@ class _BrowseItemCarousel extends ConsumerWidget {
         itemBuilder: (context, index) {
           final item = items[index];
           return GestureDetector(
-            onTap: () async {
-              showLumenToast(context, 'Loading ${item.title}...');
-              final tracks = await ref
-                  .read(musicRepositoryProvider)
-                  .getBrowseTracks(item.id);
-              if (tracks.isNotEmpty) {
-                await ref.read(playbackControllerProvider).playQueue(tracks);
-              } else if (context.mounted) {
-                showLumenToast(context, 'No tracks found in ${item.title}');
-              }
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => CollectionScreen(item: item),
+                ),
+              );
             },
             child: SizedBox(
               width: 152,

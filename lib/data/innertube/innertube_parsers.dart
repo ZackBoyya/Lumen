@@ -321,8 +321,43 @@ class InnerTubeParsers {
     }
   }
 
-  static List<Track> parseBrowseTracks(Map<String, dynamic> json) {
+  static List<Track> parseBrowseTracks(
+    Map<String, dynamic> json, {
+    String fallbackArtist = '',
+    String fallbackAlbum = '',
+    String fallbackArtwork = '',
+  }) {
     final tracks = <Track>[];
+
+    // Extract header metadata for Albums / Playlists (tracks inside albums omit thumbnails/artist).
+    final twoColHeader = _path(json, [
+      'contents',
+      'twoColumnBrowseResultsRenderer',
+      'tabs',
+      0,
+      'tabRenderer',
+      'content',
+      'sectionListRenderer',
+      'contents',
+      0,
+      'musicResponsiveHeaderRenderer',
+    ]);
+    final headerRenderer = twoColHeader is Map<String, dynamic>
+        ? twoColHeader
+        : _path(json, ['header', 'musicDetailHeaderRenderer']);
+
+    var resolvedAlbum = fallbackAlbum;
+    var resolvedArtist = fallbackArtist;
+    var resolvedArt = fallbackArtwork;
+
+    if (headerRenderer is Map<String, dynamic>) {
+      final hdrTitle = _extractText(headerRenderer['title']);
+      if (hdrTitle.isNotEmpty) resolvedAlbum = hdrTitle;
+      final hdrStrap = _extractText(headerRenderer['straplineTextOne']);
+      if (hdrStrap.isNotEmpty) resolvedArtist = hdrStrap;
+      final hdrArt = _extractThumbnail(headerRenderer);
+      if (hdrArt.isNotEmpty) resolvedArt = hdrArt;
+    }
 
     // Album / Playlist two-column or single-column layouts
     final twoColTabs = _asList(
@@ -365,7 +400,12 @@ class InnerTubeParsers {
         if (item is! Map<String, dynamic>) continue;
         final renderer = item['musicResponsiveListItemRenderer'];
         if (renderer is Map<String, dynamic>) {
-          final track = _parseResponsiveTrack(renderer);
+          final track = _parseResponsiveTrack(
+            renderer,
+            fallbackArtist: resolvedArtist,
+            fallbackAlbum: resolvedAlbum,
+            fallbackArtwork: resolvedArt,
+          );
           if (track != null) tracks.add(track);
         }
       }
@@ -484,31 +524,56 @@ class InnerTubeParsers {
     return tracks;
   }
 
-  static Track? _parseResponsiveTrack(Map<String, dynamic> renderer) {
+  static Track? _parseResponsiveTrack(
+    Map<String, dynamic> renderer, {
+    String fallbackArtist = '',
+    String fallbackAlbum = '',
+    String fallbackArtwork = '',
+  }) {
     final videoId = _extractVideoId(renderer);
     if (videoId.isEmpty) return null;
 
     final title = _extractColumnText(renderer, 0);
     final secondary = _extractColumnText(renderer, 1);
-    final parts = secondary.split('•').map((s) => s.trim()).toList();
+    final parts = secondary
+        .split('•')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
 
-    final artist = parts.isNotEmpty && parts.first.isNotEmpty
+    final artist = parts.isNotEmpty && !_looksLikeDuration(parts.first)
         ? parts.first
-        : 'Unknown Artist';
+        : (fallbackArtist.isNotEmpty ? fallbackArtist : 'Unknown Artist');
     final album = parts.length >= 2 && !_looksLikeDuration(parts[1])
         ? parts[1]
-        : '';
-    final durationStr = parts.isNotEmpty && _looksLikeDuration(parts.last)
+        : fallbackAlbum;
+
+    var durationStr = parts.isNotEmpty && _looksLikeDuration(parts.last)
         ? parts.last
         : '';
+    if (durationStr.isEmpty) {
+      durationStr = _extractFixedColumnText(renderer, 0);
+    }
 
+    final thumb = _extractThumbnail(renderer);
     return Track(
       id: videoId,
       title: title.isEmpty ? 'Unknown Track' : title,
       artist: artist,
       album: album,
       duration: _parseDuration(durationStr),
-      artworkUrl: _extractThumbnail(renderer),
+      artworkUrl: thumb.isNotEmpty ? thumb : fallbackArtwork,
+    );
+  }
+
+  static String _extractFixedColumnText(
+    Map<String, dynamic> renderer,
+    int index,
+  ) {
+    final cols = _asList(renderer['fixedColumns']);
+    if (index >= cols.length) return '';
+    return _extractText(
+      _path(cols[index], ['musicResponsiveListItemFixedColumnRenderer', 'text']),
     );
   }
 
@@ -743,10 +808,15 @@ class InnerTubeParsers {
     return Duration.zero;
   }
 
-  static dynamic _path(dynamic root, List<String> keys) {
+  static dynamic _path(dynamic root, List<Object> keys) {
     dynamic current = root;
     for (final key in keys) {
-      if (current is Map<String, dynamic>) {
+      if (key is String && current is Map<String, dynamic>) {
+        current = current[key];
+      } else if (key is int &&
+          current is List<dynamic> &&
+          key >= 0 &&
+          key < current.length) {
         current = current[key];
       } else {
         return null;
