@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
+import 'data/innertube/webview_js_bridge.dart';
 import 'data/local/settings_service.dart';
 import 'player/audio_player_handler.dart';
 import 'player/player_providers.dart';
@@ -63,6 +64,18 @@ class LumenApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: LumenTheme.dark(),
       routerConfig: router,
+      builder: (context, child) {
+        return Stack(
+          children: [
+            const Positioned(
+              left: 0,
+              top: 0,
+              child: HiddenWebViewHost(),
+            ),
+            ?child,
+          ],
+        );
+      },
     );
   }
 }

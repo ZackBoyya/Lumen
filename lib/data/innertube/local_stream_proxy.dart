@@ -6,13 +6,24 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+class _ProxyEntry {
+  const _ProxyEntry({required this.info, required this.headers});
+
+  final AudioOnlyStreamInfo info;
+  final Map<String, String> headers;
+}
+
+typedef ProxyStreamRefresh = Future<({AudioOnlyStreamInfo info, Map<String, String> headers})?>
+    Function(String videoId, int preferredTag);
+
 /// Local loopback HTTP proxy that streams YouTube audio chunks to ExoPlayer
-/// with proper Range support and automatic manifest refresh on 403/410.
+/// with proper Range support, matching headers, and automatic stream refresh on 403/410.
 class LocalStreamProxy {
   LocalStreamProxy({
     required this._yt,
     http.Client Function()? clientFactory,
     this._refreshStream,
+    this._refreshStreamWithHeaders,
   }) : _clientFactory = clientFactory ?? http.Client.new;
 
   static const int _maxUpstreamChunkBytes = 9 * 1024 * 1024;
@@ -21,13 +32,20 @@ class LocalStreamProxy {
   final http.Client Function() _clientFactory;
   final Future<AudioOnlyStreamInfo?> Function(String videoId, int preferredTag)?
       _refreshStream;
-  final Map<String, AudioOnlyStreamInfo> _streams = {};
+  final ProxyStreamRefresh? _refreshStreamWithHeaders;
+  final Map<String, _ProxyEntry> _streams = {};
   HttpServer? _server;
 
   int? get port => _server?.port;
 
-  Future<Uri> registerAndGetUri(AudioOnlyStreamInfo info) async {
-    _streams[info.videoId.value] = info;
+  Future<Uri> registerAndGetUri(
+    AudioOnlyStreamInfo info, {
+    Map<String, String> headers = const {},
+  }) async {
+    _streams[info.videoId.value] = _ProxyEntry(
+      info: info,
+      headers: Map.unmodifiable(headers),
+    );
     final server = await _ensureServer();
     return Uri.parse(
       'http://127.0.0.1:${server.port}/stream/${info.videoId.value}',
@@ -51,13 +69,14 @@ class LocalStreamProxy {
     }
 
     final videoId = segments[1];
-    final info = _streams[videoId];
-    if (info == null) {
+    final entry = _streams[videoId];
+    if (entry == null) {
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
       return;
     }
 
+    final info = entry.info;
     final totalBytes = info.size.totalBytes;
     if (totalBytes <= 0) {
       request.response.statusCode = HttpStatus.badGateway;
@@ -98,11 +117,12 @@ class LocalStreamProxy {
 
     try {
       final opened = await _openWithRefresh(
-        info,
+        entry,
         start: start,
         end: end,
       );
-      final activeInfo = opened.info;
+      final activeEntry = opened.entry;
+      final activeInfo = activeEntry.info;
       final activeTotal = activeInfo.size.totalBytes > 0
           ? activeInfo.size.totalBytes
           : totalBytes;
@@ -123,7 +143,7 @@ class LocalStreamProxy {
       final upstreamStream = _streamRemainingChunks(
         opened.firstChunk,
         opened.firstClient,
-        activeInfo,
+        activeEntry,
         firstChunkEnd: opened.firstChunkEnd,
         targetEnd: clampedEnd,
       );
@@ -163,15 +183,16 @@ class LocalStreamProxy {
 
   Future<
       ({
-        AudioOnlyStreamInfo info,
+        _ProxyEntry entry,
         http.StreamedResponse firstChunk,
         http.Client firstClient,
         int firstChunkEnd,
       })> _openWithRefresh(
-    AudioOnlyStreamInfo info, {
+    _ProxyEntry entry, {
     required int start,
     required int end,
   }) async {
+    final info = entry.info;
     final firstEnd = math.min(end, start + _maxUpstreamChunkBytes - 1);
     final primaryClient = _clientFactory();
     final primaryResp = await _sendRange(
@@ -179,13 +200,14 @@ class LocalStreamProxy {
       info.url,
       start: start,
       end: firstEnd,
+      headers: entry.headers,
     );
     debugPrint(
       'LocalStreamProxy upstream: ${info.videoId} c=${info.url.queryParameters['c']} status=${primaryResp.statusCode} range=$start-$firstEnd',
     );
     if (primaryResp.statusCode < 400) {
       return (
-        info: info,
+        entry: entry,
         firstChunk: primaryResp,
         firstClient: primaryClient,
         firstChunkEnd: firstEnd,
@@ -195,14 +217,15 @@ class LocalStreamProxy {
     await primaryResp.stream.drain<void>();
     primaryClient.close();
 
-    final fresh = await _resolveFallbackStream(info);
-    if (fresh == null) {
+    final freshEntry = await _resolveFallbackEntry(info);
+    if (freshEntry == null) {
       throw HttpException(
         'Upstream stream returned HTTP ${primaryResp.statusCode} and refresh failed',
       );
     }
 
-    _streams[info.videoId.value] = fresh;
+    _streams[info.videoId.value] = freshEntry;
+    final fresh = freshEntry.info;
     final freshTotal = fresh.size.totalBytes;
     final freshStart = start.clamp(0, freshTotal - 1);
     final freshTargetEnd = end.clamp(freshStart, freshTotal - 1);
@@ -217,6 +240,7 @@ class LocalStreamProxy {
       fresh.url,
       start: freshStart,
       end: freshEnd,
+      headers: freshEntry.headers,
     );
     debugPrint(
       'LocalStreamProxy retry: ${fresh.videoId} c=${fresh.url.queryParameters['c']} status=${retryResp.statusCode} range=$freshStart-$freshEnd',
@@ -230,34 +254,48 @@ class LocalStreamProxy {
     }
 
     return (
-      info: fresh,
+      entry: freshEntry,
       firstChunk: retryResp,
       firstClient: retryClient,
       firstChunkEnd: freshEnd,
     );
   }
 
-  Future<AudioOnlyStreamInfo?> _resolveFallbackStream(
+  Future<_ProxyEntry?> _resolveFallbackEntry(
     AudioOnlyStreamInfo original,
   ) async {
-    if (_refreshStream != null) {
-      return _refreshStream(original.videoId.value, original.tag);
+    if (_refreshStreamWithHeaders != null) {
+      final refreshed = await _refreshStreamWithHeaders(
+        original.videoId.value,
+        original.tag,
+      );
+      if (refreshed != null) {
+        return _ProxyEntry(info: refreshed.info, headers: refreshed.headers);
+      }
     }
+    if (_refreshStream != null) {
+      final refreshed = await _refreshStream(
+        original.videoId.value,
+        original.tag,
+      );
+      if (refreshed != null) {
+        return _ProxyEntry(info: refreshed, headers: const {});
+      }
+      return null;
+    }
+
     final fallbackClients = <YoutubeApiClient>[
-      YoutubeApiClient.androidVr,
       YoutubeApiClient.ios,
-      YoutubeApiClient.tv,
       YoutubeApiClient.androidSdkless,
     ];
     for (final client in fallbackClients) {
       try {
-        final manifest = await _yt.videos.streamsClient.getManifest(
-          original.videoId,
-          ytClients: [client],
-        );
+        final manifest = await _yt.videos.streamsClient
+            .getManifest(original.videoId, ytClients: [client])
+            .timeout(const Duration(seconds: 6));
         final audio = manifest.audioOnly.toList();
         if (audio.isEmpty) continue;
-        return audio.firstWhere(
+        final picked = audio.firstWhere(
           (s) => s.tag == original.tag,
           orElse: () {
             audio.sort(
@@ -267,6 +305,7 @@ class LocalStreamProxy {
             return audio.first;
           },
         );
+        return _ProxyEntry(info: picked, headers: const {});
       } catch (_) {
         continue;
       }
@@ -277,7 +316,7 @@ class LocalStreamProxy {
   Stream<List<int>> _streamRemainingChunks(
     http.StreamedResponse firstResponse,
     http.Client firstClient,
-    AudioOnlyStreamInfo info, {
+    _ProxyEntry entry, {
     required int firstChunkEnd,
     required int targetEnd,
   }) async* {
@@ -287,6 +326,7 @@ class LocalStreamProxy {
       firstClient.close();
     }
 
+    final info = entry.info;
     var cursor = firstChunkEnd + 1;
     while (cursor <= targetEnd) {
       final chunkEnd = math.min(targetEnd, cursor + _maxUpstreamChunkBytes - 1);
@@ -297,6 +337,7 @@ class LocalStreamProxy {
           info.url,
           start: cursor,
           end: chunkEnd,
+          headers: entry.headers,
         );
         if (resp.statusCode >= 400) {
           await resp.stream.drain<void>();
@@ -315,6 +356,7 @@ class LocalStreamProxy {
     Uri targetUrl, {
     required int start,
     required int end,
+    Map<String, String> headers = const {},
   }) {
     final c = (targetUrl.queryParameters['c'] ?? '').toUpperCase();
     final isAndroid = c == 'ANDROID';
@@ -327,16 +369,22 @@ class LocalStreamProxy {
             },
           );
     final req = http.Request('GET', reqUri);
-    req.headers['User-Agent'] = switch (c) {
-      'IOS' =>
-        'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      'ANDROID_VR' =>
-        'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12; en_US; Quest 3) gzip',
-      'ANDROID' || 'ANDROID_MUSIC' =>
-        'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
-      _ =>
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    };
+    for (final e in headers.entries) {
+      req.headers[e.key] = e.value;
+    }
+    final hasUa = req.headers.keys.any((k) => k.toLowerCase() == 'user-agent');
+    if (!hasUa) {
+      req.headers['User-Agent'] = switch (c) {
+        'IOS' =>
+          'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+        'ANDROID_VR' =>
+          'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12; en_US; Quest 3) gzip',
+        'ANDROID' || 'ANDROID_MUSIC' =>
+          'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
+        _ =>
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      };
+    }
     if (isAndroid) {
       req.headers['Range'] = 'bytes=$start-$end';
     }
