@@ -7,6 +7,7 @@ import '../../core/network/dio_client.dart';
 import '../../player/player_providers.dart';
 import '../innertube/innertube_service.dart';
 import '../innertube/stream_resolver.dart';
+import '../innertube/webview_js_bridge.dart';
 import '../innertube/ytm_auth_service.dart';
 import '../local/settings_service.dart';
 import 'library_repository.dart';
@@ -24,6 +25,7 @@ final innerTubeServiceProvider = Provider<InnerTubeService>((ref) {
 final streamResolverProvider = Provider<StreamResolver>((ref) {
   final resolver = StreamResolver(
     cookieBuilder: () => ref.read(ytmAuthProvider).cookie,
+    bridge: ref.watch(webViewJsBridgeProvider),
   );
   ref.onDispose(resolver.dispose);
   return resolver;
