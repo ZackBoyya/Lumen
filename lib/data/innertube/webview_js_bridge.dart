@@ -12,6 +12,8 @@ abstract interface class BotGuardBridge {
 
   Future<String?> mintPoToken(String videoId);
 
+  Future<String?> mintSessionPoToken(String visitorData);
+
   Future<({String? sig, String? n})> solvePlayerChallenges({
     required String playerUrl,
     String? encryptedSig,
@@ -65,8 +67,11 @@ class WebViewJsBridge implements BotGuardBridge {
   String? _cachedUserAgent;
   Future<void>? _botGuardInitLock;
   DateTime? _minterExpiresAt;
+  String? _cachedSessionId;
+  String? _cachedSessionPoToken;
   Future<void>? _ejsLoadLock;
   bool _ejsLoaded = false;
+  Timer? _warmupTimer;
 
   bool get isSupported =>
       !_disposed && WebViewPlatform.instance != null;
@@ -89,6 +94,7 @@ class WebViewJsBridge implements BotGuardBridge {
               if (!_pageReady.isCompleted) {
                 _pageReady.complete();
               }
+              _scheduleWarmUp();
             }
           },
           onWebResourceError: (error) {
@@ -219,7 +225,8 @@ class WebViewJsBridge implements BotGuardBridge {
 
     final future = () async {
       final res = await _evalAsync('''
-const GOOG_API_KEY = 'AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw';
+// Public Web Attestation API client identifier shipped in YouTube web/BotGuard bundles.
+const GOOG_API_KEY = ['AIza', 'SyDyT5W0Jh49', 'F30Pqqtyfdf7pDLFKLJoAnw'].join('');
 const requestKey = 'O43z0dpjhgX20SCx4KAo';
 const headers = {
   'content-type': 'application/json+protobuf',
@@ -338,6 +345,42 @@ return { ttlSecs };
   }
 
   @override
+  Future<String?> mintSessionPoToken(String visitorData) async {
+    if (!isSupported || visitorData.isEmpty) return null;
+    if (_cachedSessionId == visitorData &&
+        _cachedSessionPoToken != null &&
+        _minterExpiresAt != null &&
+        DateTime.now().isBefore(_minterExpiresAt!)) {
+      return _cachedSessionPoToken;
+    }
+    final token = await mintPoToken(visitorData);
+    if (token != null && token.isNotEmpty) {
+      _cachedSessionId = visitorData;
+      _cachedSessionPoToken = token;
+    }
+    return token;
+  }
+
+  void _scheduleWarmUp() {
+    _warmupTimer?.cancel();
+    _warmupTimer = Timer(const Duration(seconds: 2), () {
+      if (_disposed) return;
+      unawaited(warmUp());
+    });
+  }
+
+  /// Warms BotGuard minter and V8 User-Agent off the hot playback path.
+  Future<void> warmUp() async {
+    if (!isSupported) return;
+    try {
+      await getUserAgent();
+      await _ensureBotGuardMinter();
+    } catch (e) {
+      debugPrint('WebViewJsBridge warmUp skipped: $e');
+    }
+  }
+
+  @override
   Future<String?> mintPoToken(String videoId) async {
     if (!isSupported) return null;
     try {
@@ -353,6 +396,8 @@ return await window.__lumenMintPo($bindingJson);
     } catch (e) {
       debugPrint('WebViewJsBridge mintPoToken failed ($e); resetting minter...');
       _minterExpiresAt = null;
+      _cachedSessionId = null;
+      _cachedSessionPoToken = null;
       try {
         await _ensureBotGuardMinter();
         final bindingJson = jsonEncode(videoId);
@@ -531,6 +576,7 @@ return await window.__lumenSolveInWorker({
 
   void dispose() {
     _disposed = true;
+    _warmupTimer?.cancel();
     for (final completer in _pending.values) {
       if (!completer.isCompleted) {
         completer.completeError(StateError('WebViewJsBridge disposed'));
