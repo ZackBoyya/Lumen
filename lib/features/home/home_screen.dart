@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/config/app_config.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/track.dart';
 import '../../core/theme/app_theme.dart';
@@ -76,9 +77,9 @@ class HomeScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                const Text(
-                  'LUMEN',
-                  style: TextStyle(
+                Text(
+                  AppConfig.brandHeader,
+                  style: const TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 1.4,

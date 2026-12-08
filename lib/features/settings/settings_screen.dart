@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../core/config/app_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../data/innertube/ytm_auth_service.dart';
@@ -398,12 +399,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             onTap: () => StatsForNerdsModal.show(context),
                           ),
                           const _RowDivider(),
-                          const _SettingsRow(
+                          _SettingsRow(
                             icon: Icons.bolt_rounded,
                             iconColor: LumenColors.accent,
-                            title: 'Lumen',
+                            title: AppConfig.appName,
                             subtitle: 'Neon Obsidian Audio Engine',
-                            value: 'v1.0.0',
+                            value: AppConfig.versionTag,
                             showChevron: false,
                           ),
                         ],
