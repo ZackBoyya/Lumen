@@ -57,7 +57,16 @@ class LocalStreamProxy {
   final ProxyStreamRefresh? _refreshStreamWithHeaders;
   final PlaybackRefusedCallback? _onPlaybackRefused;
   final Map<String, _ProxyEntry> _streams = {};
+  final String _sessionToken = _generateSessionToken();
   HttpServer? _server;
+
+  static String _generateSessionToken() {
+    final rng = math.Random.secure();
+    return List.generate(
+      16,
+      (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
 
   int? get port => _server?.port;
 
@@ -76,7 +85,7 @@ class LocalStreamProxy {
     );
     final server = await _ensureServer();
     return Uri.parse(
-      'http://127.0.0.1:${server.port}/stream/${info.videoId.value}',
+      'http://127.0.0.1:${server.port}/proxy/$_sessionToken/stream/${info.videoId.value}',
     );
   }
 
@@ -90,13 +99,16 @@ class LocalStreamProxy {
 
   Future<void> _handleRequest(HttpRequest request) async {
     final segments = request.uri.pathSegments;
-    if (segments.length < 2 || segments[0] != 'stream') {
+    if (segments.length != 4 ||
+        segments[0] != 'proxy' ||
+        segments[1] != _sessionToken ||
+        segments[2] != 'stream') {
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
       return;
     }
 
-    final videoId = segments[1];
+    final videoId = segments[3];
     final entry = _streams[videoId];
     if (entry == null) {
       request.response.statusCode = HttpStatus.notFound;

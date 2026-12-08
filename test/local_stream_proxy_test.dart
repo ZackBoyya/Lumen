@@ -227,4 +227,48 @@ void main() {
       await proxy.dispose();
     }
   });
+
+  test('LocalStreamProxy rejects requests missing valid per-session token',
+      () async {
+    final payload = Uint8List.fromList(List.generate(32, (i) => i));
+    final proxy = LocalStreamProxy(
+      yt: YoutubeExplode(),
+      clientFactory: () => MockClient.streaming((request, bodyStream) async {
+        return http.StreamedResponse(
+          Stream.value(payload),
+          206,
+          contentLength: payload.length,
+        );
+      }),
+    );
+
+    final info = _fakeStream(
+      videoId: 'tokenTest123',
+      url: 'https://rr1.googlevideo.com/videoplayback?c=ANDROID',
+      sizeBytes: payload.length,
+    );
+    final validUri = await proxy.registerAndGetUri(info);
+
+    final client = http.Client();
+    try {
+      final legacyResp = await client.get(
+        Uri.parse('http://127.0.0.1:${validUri.port}/stream/tokenTest123'),
+      );
+      expect(legacyResp.statusCode, equals(404));
+
+      final wrongTokenResp = await client.get(
+        Uri.parse(
+          'http://127.0.0.1:${validUri.port}/proxy/wrongtoken/stream/tokenTest123',
+        ),
+      );
+      expect(wrongTokenResp.statusCode, equals(404));
+
+      final okResp = await client.get(validUri);
+      expect(okResp.statusCode, equals(200));
+      expect(okResp.bodyBytes, equals(payload));
+    } finally {
+      client.close();
+      await proxy.dispose();
+    }
+  });
 }
