@@ -75,8 +75,15 @@ class LibraryRepository {
       await downloadsDir.create(recursive: true);
     }
 
+    final safeId = resolved.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    if (safeId.isEmpty) {
+      throw ArgumentError.value(resolved.id, 'track.id', 'Invalid track ID');
+    }
     final ext = resolved.codec.toLowerCase().contains('opus') ? 'webm' : 'm4a';
-    final filePath = p.join(downloadsDir.path, '${resolved.id}.$ext');
+    final filePath = p.normalize(p.join(downloadsDir.path, '$safeId.$ext'));
+    if (!p.isWithin(downloadsDir.path, filePath)) {
+      throw StateError('Resolved download path escaped downloads directory');
+    }
 
     await _dio.download(
       url,
