@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/config/app_config.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'data/innertube/webview_js_bridge.dart';
@@ -27,9 +28,9 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final audioHandler = await AudioService.init<AudioPlayerHandler>(
     builder: () => AudioPlayerHandler(),
-    config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.lumen.lumen.channel.audio',
-      androidNotificationChannelName: 'Lumen Playback',
+    config: AudioServiceConfig(
+      androidNotificationChannelId: AppConfig.notificationChannelId,
+      androidNotificationChannelName: AppConfig.notificationChannelName,
       androidNotificationOngoing: true,
       androidStopForegroundOnPause: true,
     ),
@@ -60,7 +61,7 @@ class LumenApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(appRouterProvider);
     return MaterialApp.router(
-      title: 'Lumen',
+      title: AppConfig.appName,
       debugShowCheckedModeBanner: false,
       theme: LumenTheme.dark(),
       routerConfig: router,

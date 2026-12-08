@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:lumen/core/config/app_config.dart';
 import 'package:lumen/core/models/track.dart';
 import 'package:lumen/data/local/database.dart';
 import 'package:lumen/data/local/settings_service.dart';
@@ -165,6 +166,27 @@ void main() {
     expect(find.text('Signed in'), findsOneWidget);
     expect(find.text('Sync Library Now'), findsOneWidget);
     expect(find.text('Sign Out'), findsOneWidget);
+  });
+
+  test('AppConfig switches titles and channel metadata for UAT builds', () {
+    expect(AppConfig.isUatEnv('prod'), isFalse);
+    expect(AppConfig.appNameForEnv('prod'), equals('Lumen'));
+    expect(AppConfig.brandHeaderForEnv('prod'), equals('LUMEN'));
+    expect(AppConfig.versionTagForEnv('prod'), equals('v1.0.0'));
+
+    expect(AppConfig.isUatEnv('uat'), isTrue);
+    expect(AppConfig.isUatEnv('UAT'), isTrue);
+    expect(AppConfig.appNameForEnv('uat'), equals('Lumen UAT'));
+    expect(AppConfig.brandHeaderForEnv('uat'), equals('LUMEN UAT'));
+    expect(
+      AppConfig.notificationChannelIdForEnv('uat'),
+      equals('com.lumen.lumen.uat.channel.audio'),
+    );
+    expect(
+      AppConfig.notificationChannelNameForEnv('uat'),
+      equals('Lumen UAT Playback'),
+    );
+    expect(AppConfig.versionTagForEnv('uat'), equals('v1.0.0-uat'));
   });
 }
 

@@ -1,8 +1,25 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val dartDefines: Map<String, String> = buildMap {
+    if (project.hasProperty("dart-defines")) {
+        project.property("dart-defines").toString().split(",").forEach { entry ->
+            runCatching {
+                val decoded = String(Base64.getDecoder().decode(entry.trim()), Charsets.UTF_8)
+                val eqIndex = decoded.indexOf('=')
+                if (eqIndex > 0) {
+                    put(decoded.substring(0, eqIndex), decoded.substring(eqIndex + 1))
+                }
+            }
+        }
+    }
+}
+val isUatBuild = dartDefines["APP_ENV"]?.trim()?.equals("uat", ignoreCase = true) == true
 
 android {
     namespace = "com.lumen.lumen"
@@ -16,7 +33,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.lumen.lumen"
+        applicationId = if (isUatBuild) "com.lumen.lumen.uat" else "com.lumen.lumen"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -27,6 +44,10 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        if (isUatBuild) {
+            versionNameSuffix = "-uat"
+        }
+        manifestPlaceholders["appName"] = if (isUatBuild) "Lumen UAT" else "Lumen"
     }
 
     buildTypes {
