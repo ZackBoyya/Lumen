@@ -378,12 +378,21 @@ class _YtmWebLoginPageState extends State<_YtmWebLoginPage> {
       )
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) {
+            if (_isAllowedAuthNavigation(request.url)) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
           onPageStarted: (_) {
             if (mounted) setState(() => _isLoading = true);
           },
           onPageFinished: (url) async {
             if (mounted) setState(() => _isLoading = false);
-            if (url.contains('music.youtube.com')) {
+            final uri = Uri.tryParse(url);
+            if (uri != null &&
+                uri.scheme == 'https' &&
+                uri.host == 'music.youtube.com') {
               await _tryExtractCookie();
             }
           },
@@ -394,6 +403,26 @@ class _YtmWebLoginPageState extends State<_YtmWebLoginPage> {
           'https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/',
         ),
       );
+  }
+
+  static bool _isAllowedAuthNavigation(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return false;
+    if (rawUrl == 'about:blank') return true;
+    if (uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    const exactHosts = {
+      'music.youtube.com',
+      'www.youtube.com',
+      'm.youtube.com',
+      'accounts.youtube.com',
+      'consent.youtube.com',
+      'accounts.gstatic.com',
+      'ssl.gstatic.com',
+    };
+    if (exactHosts.contains(host)) return true;
+    return RegExp(r'^(accounts|consent|myaccount|gds)\.google\.[a-z.]+$')
+        .hasMatch(host);
   }
 
   Future<void> _tryExtractCookie({bool notifyIfMissing = false}) async {

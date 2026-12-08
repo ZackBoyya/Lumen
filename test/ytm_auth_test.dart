@@ -161,4 +161,47 @@ void main() {
     expect(notifier.state.accountHandle, isEmpty);
     expect(notifier.state.avatarUrl, isEmpty);
   });
+
+  test('PreloadedYtmSecrets migrates plaintext cookies into secure vault and removes plaintext keys',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'lumen_ytm_cookie': 'SAPISID=legacy_sapisid; SID=legacy_sid',
+      'lumen_ytm_sapisid': 'legacy_sapisid',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final vault = _MemoryVault();
+
+    final loaded = await PreloadedYtmSecrets.load(prefs, vault: vault);
+    expect(loaded.cookie, equals('SAPISID=legacy_sapisid; SID=legacy_sid'));
+    expect(loaded.sapisid, equals('legacy_sapisid'));
+    expect(vault.data['lumen_ytm_cookie'], equals(loaded.cookie));
+    expect(vault.data['lumen_ytm_sapisid'], equals(loaded.sapisid));
+    expect(prefs.getString('lumen_ytm_cookie'), isNull);
+    expect(prefs.getString('lumen_ytm_sapisid'), isNull);
+
+    final notifier = YtmAuthNotifier(prefs, preloadedSecrets: loaded);
+    expect(notifier.state.isSignedIn, isTrue);
+
+    await notifier.saveCookie('SAPISID=new_sapi; SID=new_sid');
+    expect(vault.data['lumen_ytm_cookie'], equals('SAPISID=new_sapi; SID=new_sid'));
+    expect(vault.data['lumen_ytm_sapisid'], equals('new_sapi'));
+    expect(prefs.getString('lumen_ytm_cookie'), isNull);
+    expect(prefs.getString('lumen_ytm_sapisid'), isNull);
+
+    await notifier.signOut();
+    expect(vault.data, isEmpty);
+  });
+}
+
+class _MemoryVault implements SecureSessionVault {
+  final Map<String, String> data = {};
+
+  @override
+  Future<void> delete(String key) async => data.remove(key);
+
+  @override
+  Future<String?> read(String key) async => data[key];
+
+  @override
+  Future<void> write(String key, String value) async => data[key] = value;
 }

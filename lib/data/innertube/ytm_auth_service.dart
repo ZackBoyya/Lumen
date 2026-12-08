@@ -1,10 +1,99 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../local/settings_service.dart';
+
+/// Encrypted key-value store backed by Android Keystore (`AES/GCM/NoPadding`).
+abstract interface class SecureSessionVault {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+class AndroidKeystoreVault implements SecureSessionVault {
+  const AndroidKeystoreVault();
+
+  static const MethodChannel _channel =
+      MethodChannel('com.lumen.lumen/secure_vault');
+
+  @override
+  Future<String?> read(String key) async {
+    try {
+      return await _channel.invokeMethod<String>('read', {'key': key});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    try {
+      await _channel.invokeMethod<bool>('write', {'key': key, 'value': value});
+    } on MissingPluginException {
+      // Ignored in environments without native Android channel.
+    }
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    try {
+      await _channel.invokeMethod<bool>('delete', {'key': key});
+    } on MissingPluginException {
+      // Ignored in environments without native Android channel.
+    }
+  }
+}
+
+class PreloadedYtmSecrets {
+  const PreloadedYtmSecrets({
+    required this.cookie,
+    required this.sapisid,
+    required this.vault,
+  });
+
+  final String cookie;
+  final String sapisid;
+  final SecureSessionVault vault;
+
+  /// Loads encrypted credentials from Android Keystore and migrates any legacy
+  /// plaintext SharedPreferences cookies out of unencrypted XML.
+  static Future<PreloadedYtmSecrets> load(
+    SharedPreferences prefs, {
+    SecureSessionVault vault = const AndroidKeystoreVault(),
+  }) async {
+    var cookie = await vault.read(YtmAuthNotifier._kCookie) ?? '';
+    var sapisid = await vault.read(YtmAuthNotifier._kSapisid) ?? '';
+
+    final legacyCookie = prefs.getString(YtmAuthNotifier._kCookie) ?? '';
+    final legacySapisid = prefs.getString(YtmAuthNotifier._kSapisid) ?? '';
+
+    if (cookie.isEmpty && legacyCookie.isNotEmpty) {
+      cookie = legacyCookie;
+      await vault.write(YtmAuthNotifier._kCookie, cookie);
+    }
+    if (sapisid.isEmpty && legacySapisid.isNotEmpty) {
+      sapisid = legacySapisid;
+      await vault.write(YtmAuthNotifier._kSapisid, sapisid);
+    }
+    if (legacyCookie.isNotEmpty) {
+      await prefs.remove(YtmAuthNotifier._kCookie);
+    }
+    if (legacySapisid.isNotEmpty) {
+      await prefs.remove(YtmAuthNotifier._kSapisid);
+    }
+
+    return PreloadedYtmSecrets(cookie: cookie, sapisid: sapisid, vault: vault);
+  }
+}
+
+final preloadedYtmSecretsProvider =
+    Provider<PreloadedYtmSecrets?>((ref) => null);
 
 class YtmAuthState {
   const YtmAuthState({
@@ -46,11 +135,18 @@ class YtmAuthState {
 
 /// Manages YouTube Music cookie & SAPISIDHASH authentication.
 class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
-  YtmAuthNotifier(this._prefs)
-      : super(
+  YtmAuthNotifier(
+    this._prefs, {
+    PreloadedYtmSecrets? preloadedSecrets,
+  })  : _vault = preloadedSecrets?.vault,
+        super(
           YtmAuthState(
-            cookie: _prefs.getString(_kCookie) ?? '',
-            sapisid: _prefs.getString(_kSapisid) ?? '',
+            cookie: (preloadedSecrets?.cookie ?? '').isNotEmpty
+                ? preloadedSecrets!.cookie
+                : (_prefs.getString(_kCookie) ?? ''),
+            sapisid: (preloadedSecrets?.sapisid ?? '').isNotEmpty
+                ? preloadedSecrets!.sapisid
+                : (_prefs.getString(_kSapisid) ?? ''),
             accountName: _prefs.getString(_kAccountName) ?? '',
             accountHandle: _prefs.getString(_kAccountHandle) ?? '',
             avatarUrl: _prefs.getString(_kAvatarUrl) ?? '',
@@ -58,6 +154,7 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
         );
 
   final SharedPreferences _prefs;
+  final SecureSessionVault? _vault;
 
   static const _kCookie = 'lumen_ytm_cookie';
   static const _kSapisid = 'lumen_ytm_sapisid';
@@ -126,8 +223,16 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
       avatarUrl: avatar,
     );
 
-    await _prefs.setString(_kCookie, cleaned);
-    await _prefs.setString(_kSapisid, sapisid);
+    final vault = _vault;
+    if (vault != null) {
+      await vault.write(_kCookie, cleaned);
+      await vault.write(_kSapisid, sapisid);
+      await _prefs.remove(_kCookie);
+      await _prefs.remove(_kSapisid);
+    } else {
+      await _prefs.setString(_kCookie, cleaned);
+      await _prefs.setString(_kSapisid, sapisid);
+    }
     await _prefs.setString(_kAccountName, name);
     if (handle.isNotEmpty) {
       await _prefs.setString(_kAccountHandle, handle);
@@ -176,6 +281,8 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
 
   Future<void> signOut() async {
     state = const YtmAuthState();
+    await _vault?.delete(_kCookie);
+    await _vault?.delete(_kSapisid);
     await _prefs.remove(_kCookie);
     await _prefs.remove(_kSapisid);
     await _prefs.remove(_kAccountName);
@@ -186,5 +293,8 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
 
 final ytmAuthProvider =
     StateNotifierProvider<YtmAuthNotifier, YtmAuthState>((ref) {
-  return YtmAuthNotifier(ref.watch(sharedPreferencesProvider));
+  return YtmAuthNotifier(
+    ref.watch(sharedPreferencesProvider),
+    preloadedSecrets: ref.watch(preloadedYtmSecretsProvider),
+  );
 });

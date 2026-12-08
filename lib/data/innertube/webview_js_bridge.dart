@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -63,8 +64,12 @@ class WebViewJsBridge implements BotGuardBridge {
       'https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json';
   static const String _ejsLib09Url =
       'https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt.solver.lib.min.js';
+  static const String _ejsLib09Sha256 =
+      'e6fe4b2737342acc9d89fa5f92d396327f70e4eb440502559dd10698db4eeb92';
   static const String _ejsCore09Url =
       'https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt.solver.core.min.js';
+  static const String _ejsCore09Sha256 =
+      '0d53402acfb7633a0cef0f7721a4c6afcaf535e69b9929b3735cd91d86b4d304';
   static final RegExp _hashRegex = RegExp(r'/player/([a-f0-9]{8})/');
   static final RegExp _sigExprRegex =
       RegExp(r'^[A-Za-z0-9$_]{1,8}\(\d+,\d+,INPUT\)$');
@@ -108,8 +113,17 @@ class WebViewJsBridge implements BotGuardBridge {
       )
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) {
+            if (_isAllowedBridgeUrl(request.url)) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
+          },
           onPageFinished: (url) {
-            if (url.startsWith('https://www.youtube.com')) {
+            final uri = Uri.tryParse(url);
+            if (uri != null &&
+                uri.scheme == 'https' &&
+                uri.host == 'www.youtube.com') {
               _pageLoaded = true;
               if (!_pageReady.isCompleted) {
                 _pageReady.complete();
@@ -439,11 +453,16 @@ return await window.__lumenMintPo($bindingJson);
         http.get(Uri.parse(_ejsCore09Url)).timeout(const Duration(seconds: 8)),
       ]);
       if (responses[0].statusCode == 200 && responses[1].statusCode == 200) {
-        return '''
+        final libSha = sha256.convert(responses[0].bodyBytes).toString();
+        final coreSha = sha256.convert(responses[1].bodyBytes).toString();
+        if (libSha == _ejsLib09Sha256 && coreSha == _ejsCore09Sha256) {
+          return '''
 ${responses[0].body}
 Object.assign(globalThis, lib);
 ${responses[1].body}
 ''';
+        }
+        debugPrint('WebViewJsBridge EJS 0.9.0 SHA-256 mismatch; using bundled EJS');
       }
     } catch (e) {
       debugPrint('WebViewJsBridge EJS 0.9.0 fetch skipped ($e); using bundled EJS');
@@ -572,6 +591,25 @@ return Boolean(window.__lumenSolveInWorker);
     }
   }
 
+  static bool _isAllowedBridgeUrl(String rawUrl) {
+    if (rawUrl == 'about:blank') return true;
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host.endsWith('.googlevideo.com') ||
+        host.endsWith('.gstatic.com') ||
+        host.endsWith('.google.com');
+  }
+
+  static bool _isValidPlayerUri(Uri? uri) {
+    if (uri == null || uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return (host == 'www.youtube.com' || host == 'youtube.com') &&
+        uri.path.startsWith('/s/player/');
+  }
+
   String? _extractHash(String playerUrl) =>
       _hashRegex.firstMatch(playerUrl)?.group(1);
 
@@ -647,9 +685,10 @@ return Boolean(window.__lumenSolveInWorker);
 
       var playerJs = _playerJsCache[hash];
       if (playerJs == null || playerJs.isEmpty) {
-        final iasUrl = _canonicalIasUrl(playerUrl);
+        final iasUri = Uri.tryParse(_canonicalIasUrl(playerUrl));
+        if (!_isValidPlayerUri(iasUri)) return false;
         final resp = await http
-            .get(Uri.parse(iasUrl))
+            .get(iasUri!)
             .timeout(const Duration(seconds: 10));
         if (resp.statusCode != 200 || resp.body.isEmpty) return false;
         playerJs = resp.body;
@@ -753,9 +792,13 @@ return {
     }
 
     // 2. Fallback: EJS solver using canonical player_ias.
+    final canonicalPlayerUrl = _canonicalIasUrl(playerUrl);
+    if (!_isValidPlayerUri(Uri.tryParse(canonicalPlayerUrl))) {
+      return (sig: null, n: null);
+    }
     await _ensureEjsLoaded();
 
-    final playerUrlJson = jsonEncode(_canonicalIasUrl(playerUrl));
+    final playerUrlJson = jsonEncode(canonicalPlayerUrl);
     final sigJson = jsonEncode(encryptedSig);
     final nJson = jsonEncode(nParam);
 

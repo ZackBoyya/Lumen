@@ -8,6 +8,7 @@ import 'core/config/app_config.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'data/innertube/webview_js_bridge.dart';
+import 'data/innertube/ytm_auth_service.dart';
 import 'data/local/settings_service.dart';
 import 'player/audio_player_handler.dart';
 import 'player/player_providers.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
   );
 
   final prefs = await SharedPreferences.getInstance();
+  final preloadedSecrets = await PreloadedYtmSecrets.load(prefs);
   final audioHandler = await AudioService.init<AudioPlayerHandler>(
     builder: () => AudioPlayerHandler(),
     config: AudioServiceConfig(
@@ -47,6 +49,7 @@ Future<void> main() async {
     ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
+        preloadedYtmSecretsProvider.overrideWithValue(preloadedSecrets),
         audioHandlerProvider.overrideWithValue(audioHandler),
       ],
       child: const LumenApp(),

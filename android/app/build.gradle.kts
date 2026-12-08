@@ -1,4 +1,9 @@
+<<<<<<< HEAD
 import java.util.Base64
+=======
+import java.io.FileInputStream
+import java.util.Properties
+>>>>>>> 5adcaabbd3f224978b961c008506cc3d2e701cc5
 
 plugins {
     id("com.android.application")
@@ -50,11 +55,31 @@ android {
         manifestPlaceholders["appName"] = if (isUatBuild) "Lumen UAT" else "Lumen"
     }
 
+    val keystorePropertiesFile = rootProject.file("key.properties")
+    val keystoreProperties = Properties()
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.exists() &&
+            keystoreProperties.getProperty("storeFile")?.isNotBlank() == true
+        ) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Uses android/key.properties when present; falls back to debug keys
+            // only when no release keystore is configured locally.
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
     }
 }
