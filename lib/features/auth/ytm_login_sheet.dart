@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../data/innertube/ytm_auth_service.dart';
 import '../../data/repositories/repository_providers.dart';
+import '../settings/settings_screen.dart';
 
 /// Bottom sheet for signing in to YouTube Music and syncing Liked Songs / Playlists.
 class YtmLoginSheet extends ConsumerStatefulWidget {
@@ -14,8 +15,10 @@ class YtmLoginSheet extends ConsumerStatefulWidget {
   static Future<void> show(BuildContext context) {
     return showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.6),
       builder: (_) => const YtmLoginSheet(),
     );
   }
@@ -29,13 +32,25 @@ class _YtmLoginSheetState extends ConsumerState<YtmLoginSheet> {
   bool _showManualCookie = false;
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final auth = ref.read(ytmAuthProvider);
+      if (auth.isSignedIn &&
+          (auth.avatarUrl.isEmpty || auth.accountHandle.isEmpty)) {
+        ref.read(ytmSyncControllerProvider).refreshAccountProfile();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _cookieController.dispose();
     super.dispose();
   }
 
   Future<void> _openWebLogin() async {
-    final cookie = await Navigator.of(context).push<String>(
+    final cookie = await Navigator.of(context, rootNavigator: true).push<String>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => const _YtmWebLoginPage(),
@@ -77,8 +92,10 @@ class _YtmLoginSheetState extends ConsumerState<YtmLoginSheet> {
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         blurSigma: 30,
         color: LumenColors.modalSurface.withValues(alpha: 0.94),
-        padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
-        child: Column(
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
+        child: SafeArea(
+          top: false,
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -95,39 +112,73 @@ class _YtmLoginSheetState extends ConsumerState<YtmLoginSheet> {
             const SizedBox(height: 18),
             Row(
               children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      colors: [LumenColors.accent, Color(0xFF9333EA)],
-                    ),
-                  ),
-                  child: const Icon(Icons.person_rounded, color: Colors.white),
+                LumenAccountAvatar(
+                  avatarUrl: auth.avatarUrl,
+                  displayName: auth.accountName,
+                  isSignedIn: auth.isSignedIn,
+                  size: 52,
+                  showOnlineBadge: true,
                 ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        auth.isSignedIn
-                            ? (auth.accountName.isNotEmpty
-                                ? auth.accountName
-                                : 'YouTube Music')
-                            : 'YouTube Music Sync',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              auth.isSignedIn
+                                  ? (auth.accountName.isNotEmpty
+                                      ? auth.accountName
+                                      : 'YouTube Music')
+                                  : 'YouTube Music Sync',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          if (auth.isSignedIn) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: LumenColors.emerald
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: LumenColors.emerald
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: const Text(
+                                'Signed in',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: LumenColors.emerald,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
                         auth.isSignedIn
-                            ? 'Connected • Syncs Home, Liked Songs & Playlists'
+                            ? (auth.accountHandle.isNotEmpty
+                                ? auth.accountHandle
+                                : 'YouTube Music account • Library sync enabled')
                             : 'Sign in to sync your liked songs, playlists & feed',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12,
                           color: LumenColors.textSecondary,
@@ -180,7 +231,9 @@ class _YtmLoginSheetState extends ConsumerState<YtmLoginSheet> {
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () async {
-                  await WebViewCookieManager().clearCookies();
+                  try {
+                    await WebViewCookieManager().clearCookies();
+                  } catch (_) {}
                   await ref.read(ytmAuthProvider.notifier).signOut();
                   ref.invalidate(homeFeedProvider);
                   if (context.mounted) {
@@ -198,6 +251,32 @@ class _YtmLoginSheetState extends ConsumerState<YtmLoginSheet> {
                 ),
                 icon: const Icon(Icons.logout_rounded, size: 18),
                 label: const Text('Sign Out'),
+              ),
+              const SizedBox(height: 6),
+              TextButton.icon(
+                onPressed: () {
+                  final rootNavigator = Navigator.of(
+                    context,
+                    rootNavigator: true,
+                  );
+                  Navigator.of(context).pop();
+                  rootNavigator.push<void>(
+                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                  );
+                },
+                icon: const Icon(
+                  Icons.settings_rounded,
+                  size: 16,
+                  color: LumenColors.textSecondary,
+                ),
+                label: const Text(
+                  'Open Settings',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: LumenColors.textSecondary,
+                  ),
+                ),
               ),
             ] else ...[
               ElevatedButton.icon(
@@ -269,6 +348,7 @@ class _YtmLoginSheetState extends ConsumerState<YtmLoginSheet> {
               ],
             ],
           ],
+          ),
         ),
       ),
     );

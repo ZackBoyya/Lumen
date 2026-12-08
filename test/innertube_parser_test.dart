@@ -164,4 +164,165 @@ void main() {
     expect(results.songs[1].id, equals('fHI8X4OXluQ'));
     expect(results.songs[1].title, equals('Save Your Tears'));
   });
+
+  test('parseBrowseTracks extracts album header and fixed-column track durations', () {
+    final mockAlbumBrowse = {
+      'contents': {
+        'twoColumnBrowseResultsRenderer': {
+          'tabs': [
+            {
+              'tabRenderer': {
+                'content': {
+                  'sectionListRenderer': {
+                    'contents': [
+                      {
+                        'musicResponsiveHeaderRenderer': {
+                          'thumbnail': {
+                            'musicThumbnailRenderer': {
+                              'thumbnail': {
+                                'thumbnails': [
+                                  {
+                                    'url':
+                                        'https://lh3.googleusercontent.com/album-art=w544-h544-l90-rj',
+                                    'width': 544,
+                                    'height': 544,
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          'title': {
+                            'runs': [
+                              {'text': 'After Hours'}
+                            ]
+                          },
+                          'subtitle': {
+                            'runs': [
+                              {'text': 'Album'},
+                              {'text': ' • '},
+                              {'text': '2020'}
+                            ]
+                          },
+                          'straplineTextOne': {
+                            'runs': [
+                              {'text': 'The Weeknd'}
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          'secondaryContents': {
+            'sectionListRenderer': {
+              'contents': [
+                {
+                  'musicShelfRenderer': {
+                    'contents': [
+                      {
+                        'musicResponsiveListItemRenderer': {
+                          'playlistItemData': {'videoId': 'E3QiD99jKWg'},
+                          'flexColumns': [
+                            {
+                              'musicResponsiveListItemFlexColumnRenderer': {
+                                'text': {
+                                  'runs': [
+                                    {
+                                      'text': 'Alone Again',
+                                      'navigationEndpoint': {
+                                        'watchEndpoint': {
+                                          'videoId': 'E3QiD99jKWg'
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            {
+                              'musicResponsiveListItemFlexColumnRenderer': {
+                                'text': {}
+                              }
+                            }
+                          ],
+                          'fixedColumns': [
+                            {
+                              'musicResponsiveListItemFixedColumnRenderer': {
+                                'text': {
+                                  'runs': [
+                                    {'text': '4:11'}
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    };
+
+    final tracks = InnerTubeParsers.parseBrowseTracks(mockAlbumBrowse);
+    expect(tracks, hasLength(1));
+    expect(tracks.first.id, equals('E3QiD99jKWg'));
+    expect(tracks.first.title, equals('Alone Again'));
+    expect(tracks.first.artist, equals('The Weeknd'));
+    expect(tracks.first.album, equals('After Hours'));
+    expect(tracks.first.duration, equals(const Duration(minutes: 4, seconds: 11)));
+    expect(
+      tracks.first.artworkUrl,
+      equals('https://lh3.googleusercontent.com/album-art=w544-h544-l90-rj'),
+    );
+  });
+
+  test('extractBrowseAudioPlaylistId resolves OLAK playlist fallback from album header',
+      () {
+    final mockAlbumHeader = <String, dynamic>{
+      'contents': {
+        'twoColumnBrowseResultsRenderer': {
+          'tabs': [
+            {
+              'tabRenderer': {
+                'content': {
+                  'sectionListRenderer': {
+                    'contents': [
+                      {
+                        'musicResponsiveHeaderRenderer': {
+                          'buttons': [
+                            {
+                              'musicPlayButtonRenderer': {
+                                'playNavigationEndpoint': {
+                                  'watchPlaylistEndpoint': {
+                                    'playlistId': 'OLAK5uy_mockAlbumList'
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    };
+
+    expect(
+      InnerTubeParsers.extractBrowseAudioPlaylistId(mockAlbumHeader),
+      equals('OLAK5uy_mockAlbumList'),
+    );
+  });
 }

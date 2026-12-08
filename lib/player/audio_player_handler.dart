@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -64,7 +65,7 @@ typedef StreamUriResolver = Future<Track?> Function(Track track);
 /// automatic stream URL re-resolution on expiration.
 class AudioPlayerHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
-  AudioPlayerHandler({this.onResolveStream}) {
+  AudioPlayerHandler({this.onResolveStream, this.onRecoverStream}) {
     _init();
   }
 
@@ -75,8 +76,10 @@ class AudioPlayerHandler extends BaseAudioHandler
   );
 
   StreamUriResolver? onResolveStream;
+  StreamUriResolver? onRecoverStream;
 
   final List<Track> _tracks = [];
+  final Map<String, int> _recoveryAttempts = {};
   int _crossfadeSeconds = 4;
   bool _gaplessEnabled = true;
   bool _isRecovering = false;
@@ -252,29 +255,43 @@ class AudioPlayerHandler extends BaseAudioHandler
   }
 
   Future<void> _handlePlaybackError(Object error) async {
+    debugPrint('AudioPlayerHandler playback error: $error');
     if (_isRecovering) return;
-    final idx = _player.currentIndex;
-    if (idx == null || idx < 0 || idx >= _tracks.length) return;
-    final track = _tracks[idx];
-    if (track.isLocal || onResolveStream == null) return;
+    final track = currentTrack;
+    final recover = onRecoverStream ?? onResolveStream;
+    if (track == null || track.isLocal || recover == null) return;
+
+    final attempts = _recoveryAttempts[track.id] ?? 0;
+    if (attempts >= 2) {
+      debugPrint(
+        'AudioPlayerHandler: stopping recovery after $attempts attempts for ${track.id}',
+      );
+      return;
+    }
+    _recoveryAttempts[track.id] = attempts + 1;
 
     _isRecovering = true;
     try {
       final lastPos = _player.position;
-      final refreshed = await onResolveStream!(track);
+      final refreshed = await recover(track.copyWith(audioUrl: null));
       if (refreshed != null && refreshed.audioUrl != null) {
-        _tracks[idx] = refreshed;
-        _tracksSubject.add(List.unmodifiable(_tracks));
+        final idx = _tracks.indexWhere((t) => t.id == track.id);
+        if (idx != -1) {
+          _tracks[idx] = refreshed;
+          _tracksSubject.add(List.unmodifiable(_tracks));
+        }
         _currentTrackSubject.add(refreshed);
         mediaItem.add(refreshed.toMediaItem());
         _updateTelemetryForTrack(refreshed);
 
-        final source = _buildAudioSource(refreshed);
-        await _playlist.removeAt(idx);
-        await _playlist.insert(idx, source);
-        await _player.seek(lastPos, index: idx);
-        await _player.play();
+        await _player.setAudioSource(
+          _buildAudioSource(refreshed),
+          initialPosition: lastPos,
+        );
+        unawaited(_player.play());
       }
+    } catch (e) {
+      debugPrint('AudioPlayerHandler recovery failed: $e');
     } finally {
       _isRecovering = false;
     }
@@ -298,6 +315,7 @@ class AudioPlayerHandler extends BaseAudioHandler
     bool autoPlay = true,
   }) async {
     if (tracks.isEmpty) return;
+    _recoveryAttempts.clear();
 
     final safeIndex = initialIndex.clamp(0, tracks.length - 1);
     _tracks
@@ -325,16 +343,13 @@ class AudioPlayerHandler extends BaseAudioHandler
     mediaItem.add(active.toMediaItem());
     _updateTelemetryForTrack(active);
 
-    await _playlist.clear();
-    await _playlist.add(_buildAudioSource(active));
     await _player.setAudioSource(
-      _playlist,
-      initialIndex: 0,
+      _buildAudioSource(active),
       initialPosition: Duration.zero,
     );
 
     if (autoPlay) {
-      await play();
+      unawaited(play());
     }
   }
 
@@ -350,6 +365,7 @@ class AudioPlayerHandler extends BaseAudioHandler
   Future<void> _playTrackAtQueueIndex(int index) async {
     if (index < 0 || index >= _tracks.length) return;
     var track = _tracks[index];
+    _recoveryAttempts.remove(track.id);
     if (!_hasPlayableSource(track) && onResolveStream != null) {
       final fetched = await onResolveStream!(track);
       if (fetched != null) {
@@ -364,14 +380,11 @@ class AudioPlayerHandler extends BaseAudioHandler
     mediaItem.add(track.toMediaItem());
     _updateTelemetryForTrack(track);
 
-    await _playlist.clear();
-    await _playlist.add(_buildAudioSource(track));
     await _player.setAudioSource(
-      _playlist,
-      initialIndex: 0,
+      _buildAudioSource(track),
       initialPosition: Duration.zero,
     );
-    await play();
+    unawaited(play());
   }
 
   Future<void> playTrack(Track track) async {

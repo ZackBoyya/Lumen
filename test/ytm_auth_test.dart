@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lumen/data/innertube/innertube_parsers.dart';
 import 'package:lumen/data/innertube/ytm_auth_service.dart';
@@ -80,5 +81,84 @@ void main() {
     expect(playlists.first.id, equals('VLPL123456'));
     expect(playlists.first.title, equals('My Gym Mix'));
     expect(playlists.first.artworkUrl, contains('=w544-h544-l90-rj'));
+  });
+
+  test('InnerTubeParsers parses account display name, handle, and avatar URL',
+      () {
+    final mockAccountMenu = <String, dynamic>{
+      'actions': [
+        {
+          'openPopupAction': {
+            'popup': {
+              'multiPageMenuRenderer': {
+                'header': {
+                  'activeAccountHeaderRenderer': {
+                    'accountName': {
+                      'runs': [
+                        {'text': 'Zack Boyya'}
+                      ]
+                    },
+                    'channelHandle': {
+                      'runs': [
+                        {'text': '@zackboyya'}
+                      ]
+                    },
+                    'accountPhoto': {
+                      'thumbnails': [
+                        {
+                          'url': '//yt3.ggpht.com/avatar=s88-c-k-c0x00ffffff-no-rj'
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    };
+
+    final profile = InnerTubeParsers.parseAccountProfile(mockAccountMenu);
+    expect(profile.name, equals('Zack Boyya'));
+    expect(profile.handle, equals('@zackboyya'));
+    expect(
+      profile.avatarUrl,
+      equals('https://yt3.ggpht.com/avatar=s88-c-k-c0x00ffffff-no-rj'),
+    );
+    expect(InnerTubeParsers.parseAccountName(mockAccountMenu), 'Zack Boyya');
+  });
+
+  test('YtmAuthNotifier persists and clears profile fields on signOut',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final notifier = YtmAuthNotifier(prefs);
+
+    final ok = await notifier.saveCookie(
+      'SAPISID=test_sapisid_value; SID=sidval',
+      accountName: 'Zack Boyya',
+      accountHandle: '@zackboyya',
+      avatarUrl: 'https://yt3.ggpht.com/avatar.jpg',
+    );
+    expect(ok, isTrue);
+    expect(notifier.state.isSignedIn, isTrue);
+    expect(notifier.state.accountName, equals('Zack Boyya'));
+    expect(notifier.state.accountHandle, equals('@zackboyya'));
+    expect(
+      notifier.state.avatarUrl,
+      equals('https://yt3.ggpht.com/avatar.jpg'),
+    );
+
+    final reloaded = YtmAuthNotifier(prefs);
+    expect(reloaded.state.accountName, equals('Zack Boyya'));
+    expect(reloaded.state.accountHandle, equals('@zackboyya'));
+    expect(reloaded.state.avatarUrl, equals('https://yt3.ggpht.com/avatar.jpg'));
+
+    await notifier.signOut();
+    expect(notifier.state.isSignedIn, isFalse);
+    expect(notifier.state.accountName, isEmpty);
+    expect(notifier.state.accountHandle, isEmpty);
+    expect(notifier.state.avatarUrl, isEmpty);
   });
 }
