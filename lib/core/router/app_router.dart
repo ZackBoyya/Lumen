@@ -12,6 +12,7 @@ import '../../features/player/stats_for_nerds_modal.dart';
 import '../../features/player/synced_lyrics_view.dart';
 import '../../features/search/search_screen.dart';
 import '../theme/app_theme.dart';
+import '../widgets/floating_bottom_bar.dart';
 import '../widgets/glass_widgets.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -130,56 +131,24 @@ class LumenShellScaffold extends ConsumerWidget {
           Positioned(
             left: 14,
             right: 14,
-            bottom: 86 + bottomInset,
+            bottom: 84 + bottomInset,
             child: const FloatingMiniPlayer(),
           ),
 
-          // Translucent Floating Pill Bottom Tab Bar
+          // Translucent Floating Pill Bottom Tab Bar (BitChord gutter & capsule)
           Positioned(
-            left: 14,
-            right: 14,
+            left: 19,
+            right: 19,
             bottom: 12 + bottomInset,
-            child: GlassContainer(
-              borderRadius: BorderRadius.circular(32),
-              blurSigma: 30,
-              color: LumenColors.glassBarFill,
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.10),
-                width: 1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.50),
-                  blurRadius: 28,
-                  offset: const Offset(0, 10),
-                ),
+            child: FloatingBottomBar(
+              tabs: const [
+                BottomNavTab(label: 'Home', icon: Icons.home_rounded),
+                BottomNavTab(label: 'Explore', icon: Icons.explore_rounded),
+                BottomNavTab(
+                    label: 'Library', icon: Icons.library_music_rounded),
               ],
-              child: SizedBox(
-                height: 62,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _NavBarItem(
-                      icon: Icons.home_rounded,
-                      label: 'Home',
-                      selected: navigationShell.currentIndex == 0,
-                      onTap: () => navigationShell.goBranch(0),
-                    ),
-                    _NavBarItem(
-                      icon: Icons.explore_rounded,
-                      label: 'Explore',
-                      selected: navigationShell.currentIndex == 1,
-                      onTap: () => navigationShell.goBranch(1),
-                    ),
-                    _NavBarItem(
-                      icon: Icons.library_music_rounded,
-                      label: 'Library',
-                      selected: navigationShell.currentIndex == 2,
-                      onTap: () => navigationShell.goBranch(2),
-                    ),
-                  ],
-                ),
-              ),
+              selectedIndex: navigationShell.currentIndex,
+              onTabSelected: (idx) => navigationShell.goBranch(idx),
             ),
           ),
 
@@ -191,47 +160,6 @@ class LumenShellScaffold extends ConsumerWidget {
                 onOpenStatsModal ?? () => StatsForNerdsModal.show(context),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _NavBarItem extends StatelessWidget {
-  const _NavBarItem({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = selected ? LumenColors.accent : LumenColors.textSecondary;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: SizedBox(
-        width: 90,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, color: color, size: 24),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

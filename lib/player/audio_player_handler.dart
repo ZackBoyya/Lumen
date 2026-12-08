@@ -65,7 +65,7 @@ typedef StreamUriResolver = Future<Track?> Function(Track track);
 /// automatic stream URL re-resolution on expiration.
 class AudioPlayerHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
-  AudioPlayerHandler({this.onResolveStream}) {
+  AudioPlayerHandler({this.onResolveStream, this.onRecoverStream}) {
     _init();
   }
 
@@ -76,8 +76,10 @@ class AudioPlayerHandler extends BaseAudioHandler
   );
 
   StreamUriResolver? onResolveStream;
+  StreamUriResolver? onRecoverStream;
 
   final List<Track> _tracks = [];
+  final Map<String, int> _recoveryAttempts = {};
   int _crossfadeSeconds = 4;
   bool _gaplessEnabled = true;
   bool _isRecovering = false;
@@ -256,12 +258,22 @@ class AudioPlayerHandler extends BaseAudioHandler
     debugPrint('AudioPlayerHandler playback error: $error');
     if (_isRecovering) return;
     final track = currentTrack;
-    if (track == null || track.isLocal || onResolveStream == null) return;
+    final recover = onRecoverStream ?? onResolveStream;
+    if (track == null || track.isLocal || recover == null) return;
+
+    final attempts = _recoveryAttempts[track.id] ?? 0;
+    if (attempts >= 2) {
+      debugPrint(
+        'AudioPlayerHandler: stopping recovery after $attempts attempts for ${track.id}',
+      );
+      return;
+    }
+    _recoveryAttempts[track.id] = attempts + 1;
 
     _isRecovering = true;
     try {
       final lastPos = _player.position;
-      final refreshed = await onResolveStream!(track);
+      final refreshed = await recover(track.copyWith(audioUrl: null));
       if (refreshed != null && refreshed.audioUrl != null) {
         final idx = _tracks.indexWhere((t) => t.id == track.id);
         if (idx != -1) {
@@ -276,7 +288,7 @@ class AudioPlayerHandler extends BaseAudioHandler
           _buildAudioSource(refreshed),
           initialPosition: lastPos,
         );
-        await _player.play();
+        unawaited(_player.play());
       }
     } catch (e) {
       debugPrint('AudioPlayerHandler recovery failed: $e');
@@ -303,6 +315,7 @@ class AudioPlayerHandler extends BaseAudioHandler
     bool autoPlay = true,
   }) async {
     if (tracks.isEmpty) return;
+    _recoveryAttempts.clear();
 
     final safeIndex = initialIndex.clamp(0, tracks.length - 1);
     _tracks
@@ -336,7 +349,7 @@ class AudioPlayerHandler extends BaseAudioHandler
     );
 
     if (autoPlay) {
-      await play();
+      unawaited(play());
     }
   }
 
@@ -352,6 +365,7 @@ class AudioPlayerHandler extends BaseAudioHandler
   Future<void> _playTrackAtQueueIndex(int index) async {
     if (index < 0 || index >= _tracks.length) return;
     var track = _tracks[index];
+    _recoveryAttempts.remove(track.id);
     if (!_hasPlayableSource(track) && onResolveStream != null) {
       final fetched = await onResolveStream!(track);
       if (fetched != null) {
@@ -370,7 +384,7 @@ class AudioPlayerHandler extends BaseAudioHandler
       _buildAudioSource(track),
       initialPosition: Duration.zero,
     );
-    await play();
+    unawaited(play());
   }
 
   Future<void> playTrack(Track track) async {

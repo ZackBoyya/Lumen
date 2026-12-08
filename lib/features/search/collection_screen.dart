@@ -140,23 +140,32 @@ class CollectionScreen extends ConsumerWidget {
                   ],
                   const SizedBox(height: 20),
                   tracksAsync.when(
-                    data: (tracks) => _ActionButtonsRow(
-                      tracks: tracks,
-                      onPlayAll: tracks.isEmpty
-                          ? null
-                          : () => ref
-                              .read(playbackControllerProvider)
-                              .playQueue(tracks),
-                      onShuffle: tracks.isEmpty
-                          ? null
-                          : () {
-                              final shuffled = List<Track>.of(tracks)
-                                ..shuffle();
-                              ref
-                                  .read(playbackControllerProvider)
-                                  .playQueue(shuffled);
-                            },
-                    ),
+                    data: (tracks) {
+                      final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+                      final currentId = ref.watch(currentTrackProvider).valueOrNull?.id;
+                      final resolving = ref.watch(resolvingTrackProvider);
+                      final isResolvingFromList = resolving != null &&
+                          !(isPlaying && currentId == resolving.id) &&
+                          tracks.any((t) => t.id == resolving.id);
+                      return _ActionButtonsRow(
+                        tracks: tracks,
+                        isLoading: isResolvingFromList,
+                        onPlayAll: tracks.isEmpty
+                            ? null
+                            : () => ref
+                                .read(playbackControllerProvider)
+                                .playQueue(tracks),
+                        onShuffle: tracks.isEmpty
+                            ? null
+                            : () {
+                                final shuffled = List<Track>.of(tracks)
+                                  ..shuffle();
+                                ref
+                                    .read(playbackControllerProvider)
+                                    .playQueue(shuffled);
+                              },
+                      );
+                    },
                     loading: () => const SizedBox(height: 46),
                     error: (error, stack) => const SizedBox.shrink(),
                   ),
@@ -289,11 +298,13 @@ class _ActionButtonsRow extends StatelessWidget {
     required this.tracks,
     required this.onPlayAll,
     required this.onShuffle,
+    this.isLoading = false,
   });
 
   final List<Track> tracks;
   final VoidCallback? onPlayAll;
   final VoidCallback? onShuffle;
+  final bool isLoading;
 
   @override
   Widget build(BuildContext context) {
@@ -310,10 +321,19 @@ class _ActionButtonsRow extends StatelessWidget {
               ),
             ),
             onPressed: onPlayAll,
-            icon: const Icon(Icons.play_arrow_rounded, size: 22),
-            label: const Text(
-              'Play',
-              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+            icon: isLoading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2.2,
+                    ),
+                  )
+                : const Icon(Icons.play_arrow_rounded, size: 22),
+            label: Text(
+              isLoading ? 'Loading...' : 'Play',
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             ),
           ),
         ),

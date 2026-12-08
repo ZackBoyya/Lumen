@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'package:lumen/data/innertube/local_stream_proxy.dart';
+import 'package:lumen/data/innertube/player_client.dart';
 
 AudioOnlyStreamInfo _fakeStream({
   required String videoId,
@@ -39,14 +40,17 @@ void main() {
     HttpOverrides.global = previousOverrides;
   });
 
-  test('LocalStreamProxy serves full 200 and partial 206 byte ranges for ANDROID', () async {
+  test('LocalStreamProxy serves full 200 and partial 206 byte ranges with client headers',
+      () async {
     final payload = Uint8List.fromList(List.generate(64, (i) => i));
     final upstreamHeaders = <String, String>{};
 
     final proxy = LocalStreamProxy(
       yt: YoutubeExplode(),
       clientFactory: () => MockClient.streaming((request, bodyStream) async {
-        upstreamHeaders.addAll(request.headers);
+        upstreamHeaders
+          ..clear()
+          ..addAll(request.headers);
         final range = request.headers['Range'] ?? '';
         final parts = range.replaceFirst('bytes=', '').split('-');
         final start = int.parse(parts[0]);
@@ -62,10 +66,17 @@ void main() {
 
     final info = _fakeStream(
       videoId: 'AIhWq-jq14o',
-      url: 'https://example.googlevideo.com/videoplayback?c=ANDROID',
+      url: 'https://rr1.googlevideo.com/videoplayback?c=ANDROID',
       sizeBytes: payload.length,
     );
-    final proxyUri = await proxy.registerAndGetUri(info);
+    final proxyUri = await proxy.registerAndGetUri(
+      info,
+      headers: {
+        'User-Agent': PlayerClient.android.userAgent,
+        'Origin': 'https://music.youtube.com', // Must be stripped for ANDROID
+      },
+      profileId: 'ANDROID',
+    );
 
     final client = http.Client();
     try {
@@ -74,6 +85,7 @@ void main() {
       expect(fullResp.headers['accept-ranges'], equals('bytes'));
       expect(fullResp.bodyBytes, equals(payload));
       expect(upstreamHeaders['Range'], equals('bytes=0-63'));
+      expect(upstreamHeaders.containsKey('Origin'), isFalse);
 
       final rangeResp = await client.get(
         proxyUri,
@@ -89,10 +101,67 @@ void main() {
     }
   });
 
-  test('LocalStreamProxy refreshes stream on 403 and preserves requested range', () async {
+  test('LocalStreamProxy chunks ANDROID_VR upstream requests at 512 KiB boundary',
+      () async {
+    const totalBytes = 1200 * 1024;
+    final payload = Uint8List.fromList(
+      List.generate(totalBytes, (i) => i % 251),
+    );
+    final requestedRanges = <String>[];
+
+    final proxy = LocalStreamProxy(
+      yt: YoutubeExplode(),
+      clientFactory: () => MockClient.streaming((request, bodyStream) async {
+        final range = request.headers['Range'] ?? '';
+        requestedRanges.add(range);
+        final parts = range.replaceFirst('bytes=', '').split('-');
+        final start = int.parse(parts[0]);
+        final end = int.parse(parts[1]);
+        final slice = payload.sublist(start, end + 1);
+        return http.StreamedResponse(
+          Stream.value(slice),
+          206,
+          contentLength: slice.length,
+        );
+      }),
+    );
+
+    final info = _fakeStream(
+      videoId: 'vrChunkTrack',
+      url: 'https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR',
+      sizeBytes: payload.length,
+    );
+    final proxyUri = await proxy.registerAndGetUri(info, profileId: 'ANDROID_VR');
+
+    final client = http.Client();
+    try {
+      final resp = await client.get(proxyUri);
+      expect(resp.statusCode, equals(200));
+      expect(resp.bodyBytes, equals(payload));
+      expect(requestedRanges.length, equals(3));
+      expect(requestedRanges[0], equals('bytes=0-${512 * 1024 - 1}'));
+      expect(
+        requestedRanges[1],
+        equals('bytes=${512 * 1024}-${1024 * 1024 - 1}'),
+      );
+      expect(
+        requestedRanges[2],
+        equals('bytes=${1024 * 1024}-${totalBytes - 1}'),
+      );
+    } finally {
+      client.close();
+      await proxy.dispose();
+    }
+  });
+
+  test('LocalStreamProxy reports 403 refusal, refreshes stream, and preserves range',
+      () async {
     final payload = Uint8List.fromList(List.generate(48, (i) => i + 10));
     var refreshedCalled = false;
+    int? refusedCode;
+    String? refusedProfile;
     Uri? retriedUri;
+    String? retriedRange;
 
     final proxy = LocalStreamProxy(
       yt: YoutubeExplode(),
@@ -101,33 +170,43 @@ void main() {
           return http.StreamedResponse(const Stream.empty(), 403);
         }
         retriedUri = request.url;
-        final rangeParam = request.url.queryParameters['range'] ?? '0-47';
-        final parts = rangeParam.split('-');
+        retriedRange = request.headers['Range'];
+        final parts = (retriedRange ?? 'bytes=0-47')
+            .replaceFirst('bytes=', '')
+            .split('-');
         final start = int.parse(parts[0]);
         final end = int.parse(parts[1]);
         final slice = payload.sublist(start, end + 1);
         return http.StreamedResponse(
           Stream.value(slice),
-          200,
+          206,
           contentLength: slice.length,
         );
       }),
-      refreshStream: (videoId, preferredTag) async {
+      onPlaybackRefused: (url, code, profileId) {
+        refusedCode = code;
+        refusedProfile = profileId;
+      },
+      refreshStreamWithHeaders: (videoId, preferredTag) async {
         refreshedCalled = true;
-        return _fakeStream(
-          videoId: videoId,
-          url: 'https://example.googlevideo.com/videoplayback?c=IOS&token=fresh',
-          sizeBytes: payload.length,
+        return (
+          info: _fakeStream(
+            videoId: videoId,
+            url: 'https://rr1.googlevideo.com/videoplayback?c=IOS&token=fresh',
+            sizeBytes: payload.length,
+          ),
+          headers: {'User-Agent': PlayerClient.ios.userAgent},
+          profileId: 'IOS',
         );
       },
     );
 
     final stale = _fakeStream(
       videoId: 'AIhWq-jq14o',
-      url: 'https://example.googlevideo.com/videoplayback?c=ANDROID&token=stale',
+      url: 'https://rr1.googlevideo.com/videoplayback?c=ANDROID&token=stale',
       sizeBytes: payload.length,
     );
-    final proxyUri = await proxy.registerAndGetUri(stale);
+    final proxyUri = await proxy.registerAndGetUri(stale, profileId: 'ANDROID');
 
     final client = http.Client();
     try {
@@ -135,9 +214,11 @@ void main() {
         proxyUri,
         headers: {'Range': 'bytes=5-19'},
       );
+      expect(refusedCode, equals(403));
+      expect(refusedProfile, equals('ANDROID'));
       expect(refreshedCalled, isTrue);
       expect(retriedUri?.queryParameters['c'], equals('IOS'));
-      expect(retriedUri?.queryParameters['range'], equals('5-19'));
+      expect(retriedRange, equals('bytes=5-19'));
       expect(resp.statusCode, equals(206));
       expect(resp.headers['content-range'], equals('bytes 5-19/48'));
       expect(resp.bodyBytes, equals(payload.sublist(5, 20)));

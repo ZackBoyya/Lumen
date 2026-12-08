@@ -27,11 +27,16 @@ final streamResolverProvider = Provider<StreamResolver>((ref) {
     cookieBuilder: () => ref.read(ytmAuthProvider).cookie,
     bridge: ref.watch(webViewJsBridgeProvider),
   );
+  ref.listen<String>(
+    ytmAuthProvider.select((s) => s.cookie),
+    (_, _) => resolver.onSessionChanged(),
+  );
   ref.onDispose(resolver.dispose);
   return resolver;
 });
 
 final playbackErrorProvider = StateProvider<String?>((ref) => null);
+final resolvingTrackProvider = StateProvider<Track?>((ref) => null);
 
 final musicRepositoryProvider = Provider<MusicRepository>((ref) {
   return MusicRepository(
@@ -131,6 +136,21 @@ class YtmSyncController {
   YtmSyncController(this._ref);
   final Ref _ref;
 
+  Future<void> refreshAccountProfile() async {
+    final auth = _ref.read(ytmAuthProvider);
+    if (!auth.isSignedIn) return;
+    final profile = await _ref.read(innerTubeServiceProvider).fetchAccountProfile();
+    if (profile.name.isNotEmpty ||
+        profile.handle.isNotEmpty ||
+        profile.avatarUrl.isNotEmpty) {
+      await _ref.read(ytmAuthProvider.notifier).setAccountProfile(
+            name: profile.name,
+            handle: profile.handle,
+            avatarUrl: profile.avatarUrl,
+          );
+    }
+  }
+
   Future<({int likedCount, int playlistCount})> syncLibrary() async {
     final auth = _ref.read(ytmAuthProvider);
     if (!auth.isSignedIn) {
@@ -143,9 +163,15 @@ class YtmSyncController {
 
     authNotifier.setSyncing(true);
     try {
-      final accountName = await innerTube.fetchAccountName();
-      if (accountName.isNotEmpty) {
-        await authNotifier.setAccountName(accountName);
+      final profile = await innerTube.fetchAccountProfile();
+      if (profile.name.isNotEmpty ||
+          profile.handle.isNotEmpty ||
+          profile.avatarUrl.isNotEmpty) {
+        await authNotifier.setAccountProfile(
+          name: profile.name,
+          handle: profile.handle,
+          avatarUrl: profile.avatarUrl,
+        );
       }
 
       final likedSongs = await innerTube.fetchLikedSongs();
@@ -198,33 +224,54 @@ class PlaybackController {
     handler.onResolveStream = (track) => musicRepo.resolvePlayableTrack(
           track,
           preferOpus: preferOpus,
-          forceRefresh: true,
         );
+    handler.onRecoverStream = (track) async {
+      final recovered = await musicRepo.resolvePlayableTrack(
+        track,
+        preferOpus: preferOpus,
+        forceRefresh: true,
+      );
+      if (recovered == null && resolver.lastError != null) {
+        _ref.read(playbackErrorProvider.notifier).state = resolver.lastError;
+      }
+      return recovered;
+    };
 
     final safeIdx = initialIndex.clamp(0, tracks.length - 1);
     final target = tracks[safeIdx];
-    final resolvedTarget = await musicRepo.resolvePlayableTrack(
-      target,
-      preferOpus: preferOpus,
-    );
-
-    if (resolvedTarget == null) {
-      _ref.read(playbackErrorProvider.notifier).state =
-          resolver.lastError ?? 'Unable to play "${target.title}".';
-      return;
-    }
-
-    final updatedTracks = List<Track>.from(tracks);
-    updatedTracks[safeIdx] = resolvedTarget;
-    await libraryRepo.recordPlayHistory(resolvedTarget);
+    _ref.read(resolvingTrackProvider.notifier).state = target;
 
     try {
+      final resolvedTarget = await musicRepo.resolvePlayableTrack(
+        target,
+        preferOpus: preferOpus,
+      );
+
+      if (resolvedTarget == null) {
+        _ref.read(playbackErrorProvider.notifier).state =
+            resolver.lastError ?? 'Unable to play "${target.title}".';
+        return;
+      }
+
+      final updatedTracks = List<Track>.from(tracks);
+      updatedTracks[safeIdx] = resolvedTarget;
+      await libraryRepo.recordPlayHistory(resolvedTarget);
+
       await handler.setQueueAndPlay(updatedTracks, initialIndex: safeIdx);
+      final resolving = _ref.read(resolvingTrackProvider);
+      if (resolving?.id == target.id) {
+        _ref.read(resolvingTrackProvider.notifier).state = null;
+      }
     } catch (e, st) {
       resolver.invalidate(target.id);
       debugPrint('PlaybackController error for "${target.title}": $e\n$st');
       _ref.read(playbackErrorProvider.notifier).state =
           'Playback failed: $e';
+    } finally {
+      final resolving = _ref.read(resolvingTrackProvider);
+      if (resolving?.id == target.id) {
+        _ref.read(resolvingTrackProvider.notifier).state = null;
+      }
     }
   }
 

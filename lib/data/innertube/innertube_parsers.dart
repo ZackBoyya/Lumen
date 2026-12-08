@@ -360,11 +360,23 @@ class InnerTubeParsers {
     }
 
     // Album / Playlist two-column or single-column layouts
-    final twoColTabs = _asList(
+    final twoColSecondary = _asList(
       _path(json, [
         'contents',
         'twoColumnBrowseResultsRenderer',
         'secondaryContents',
+        'sectionListRenderer',
+        'contents',
+      ]),
+    );
+    final twoColPrimary = _asList(
+      _path(json, [
+        'contents',
+        'twoColumnBrowseResultsRenderer',
+        'tabs',
+        0,
+        'tabRenderer',
+        'content',
         'sectionListRenderer',
         'contents',
       ]),
@@ -378,7 +390,8 @@ class InnerTubeParsers {
     );
 
     final sections = <dynamic>[
-      ...twoColTabs,
+      ...twoColSecondary,
+      ...twoColPrimary,
       if (singleColTabs.isNotEmpty)
         ..._asList(
           _path(singleColTabs.first, [
@@ -394,24 +407,90 @@ class InnerTubeParsers {
       if (section is! Map<String, dynamic>) continue;
       final shelf =
           section['musicShelfRenderer'] ?? section['musicPlaylistShelfRenderer'];
-      if (shelf is! Map<String, dynamic>) continue;
-
-      for (final item in _asList(shelf['contents'])) {
-        if (item is! Map<String, dynamic>) continue;
-        final renderer = item['musicResponsiveListItemRenderer'];
-        if (renderer is Map<String, dynamic>) {
-          final track = _parseResponsiveTrack(
-            renderer,
-            fallbackArtist: resolvedArtist,
-            fallbackAlbum: resolvedAlbum,
-            fallbackArtwork: resolvedArt,
-          );
-          if (track != null) tracks.add(track);
+      if (shelf is Map<String, dynamic>) {
+        for (final item in _asList(shelf['contents'])) {
+          if (item is! Map<String, dynamic>) continue;
+          final renderer = item['musicResponsiveListItemRenderer'];
+          if (renderer is Map<String, dynamic>) {
+            final track = _parseResponsiveTrack(
+              renderer,
+              fallbackArtist: resolvedArtist,
+              fallbackAlbum: resolvedAlbum,
+              fallbackArtwork: resolvedArt,
+            );
+            if (track != null) tracks.add(track);
+          }
+        }
+      }
+      final carousel = section['musicCarouselShelfRenderer'];
+      if (carousel is Map<String, dynamic>) {
+        for (final item in _asList(carousel['contents'])) {
+          if (item is! Map<String, dynamic>) continue;
+          final responsive = item['musicResponsiveListItemRenderer'];
+          if (responsive is Map<String, dynamic>) {
+            final track = _parseResponsiveTrack(
+              responsive,
+              fallbackArtist: resolvedArtist,
+              fallbackAlbum: resolvedAlbum,
+              fallbackArtwork: resolvedArt,
+            );
+            if (track != null) tracks.add(track);
+          }
+          final twoRow = item['musicTwoRowItemRenderer'];
+          if (twoRow is Map<String, dynamic>) {
+            final track = _parseTwoRowTrack(twoRow);
+            if (track != null) tracks.add(track);
+          }
         }
       }
     }
 
     return tracks;
+  }
+
+  /// Extracts an underlying `OLAK5uy_...` / `PL...` / `RD...` audio playlist ID
+  /// from an album/playlist `/browse` response header when track rows need `/next`.
+  static String? extractBrowseAudioPlaylistId(Map<String, dynamic> json) {
+    final twoColHeader = _path(json, [
+      'contents',
+      'twoColumnBrowseResultsRenderer',
+      'tabs',
+      0,
+      'tabRenderer',
+      'content',
+      'sectionListRenderer',
+      'contents',
+      0,
+      'musicResponsiveHeaderRenderer',
+    ]);
+    final header = twoColHeader is Map<String, dynamic>
+        ? twoColHeader
+        : _path(json, ['header', 'musicDetailHeaderRenderer']);
+    if (header is! Map<String, dynamic>) return null;
+
+    for (final btn in _asList(header['buttons'])) {
+      if (btn is! Map<String, dynamic>) continue;
+      final playId = _asString(_path(btn, [
+        'musicPlayButtonRenderer',
+        'playNavigationEndpoint',
+        'watchPlaylistEndpoint',
+        'playlistId',
+      ]));
+      if (playId.isNotEmpty) return playId;
+    }
+
+    final menuItems = _asList(_path(header, ['menu', 'menuRenderer', 'items']));
+    for (final item in menuItems) {
+      if (item is! Map<String, dynamic>) continue;
+      final plId = _asString(_path(item, [
+        'menuNavigationItemRenderer',
+        'navigationEndpoint',
+        'watchPlaylistEndpoint',
+        'playlistId',
+      ]));
+      if (plId.isNotEmpty) return plId;
+    }
+    return null;
   }
 
   static List<BrowseItem> parseLibraryPlaylists(Map<String, dynamic> json) {
@@ -452,26 +531,49 @@ class InnerTubeParsers {
   }
 
   static String parseAccountName(Map<String, dynamic> json) {
-    return _extractAccountNameRecursive(json);
+    return parseAccountProfile(json).name;
   }
 
-  static String _extractAccountNameRecursive(dynamic node) {
+  /// Extracts YouTube Music account display name, `@handle`/email, and avatar URL
+  /// from `/account/account_menu` (`activeAccountHeaderRenderer`).
+  static ({String name, String handle, String avatarUrl}) parseAccountProfile(
+    Map<String, dynamic> json,
+  ) {
+    final found = _extractAccountProfileRecursive(json);
+    return found ?? (name: '', handle: '', avatarUrl: '');
+  }
+
+  static ({String name, String handle, String avatarUrl})?
+      _extractAccountProfileRecursive(dynamic node) {
     if (node is Map<String, dynamic>) {
       if (node.containsKey('accountName')) {
         final name = _extractText(node['accountName']);
-        if (name.isNotEmpty) return name;
+        final channelHandle = _extractText(node['channelHandle']);
+        final email = _extractText(node['email']);
+        final handle = channelHandle.isNotEmpty ? channelHandle : email;
+        final photoThumbs = _asList(_path(node, ['accountPhoto', 'thumbnails']));
+        var avatarUrl = '';
+        if (photoThumbs.isNotEmpty) {
+          avatarUrl = _asString((photoThumbs.last as Map?)?['url']);
+          if (avatarUrl.startsWith('//')) {
+            avatarUrl = 'https:$avatarUrl';
+          }
+        }
+        if (name.isNotEmpty || handle.isNotEmpty || avatarUrl.isNotEmpty) {
+          return (name: name, handle: handle, avatarUrl: avatarUrl);
+        }
       }
       for (final value in node.values) {
-        final found = _extractAccountNameRecursive(value);
-        if (found.isNotEmpty) return found;
+        final found = _extractAccountProfileRecursive(value);
+        if (found != null) return found;
       }
     } else if (node is List<dynamic>) {
       for (final item in node) {
-        final found = _extractAccountNameRecursive(item);
-        if (found.isNotEmpty) return found;
+        final found = _extractAccountProfileRecursive(item);
+        if (found != null) return found;
       }
     }
-    return '';
+    return null;
   }
 
   static List<Track> parseUpNextTracks(Map<String, dynamic> json) {
@@ -712,6 +814,16 @@ class InnerTubeParsers {
       ]),
     );
     if (direct.isNotEmpty) return direct;
+
+    final directNav = _asString(
+      _path(renderer, ['navigationEndpoint', 'watchEndpoint', 'videoId']),
+    );
+    if (directNav.isNotEmpty) return directNav;
+
+    final doubleTap = _asString(
+      _path(renderer, ['doubleTapCommand', 'watchEndpoint', 'videoId']),
+    );
+    if (doubleTap.isNotEmpty) return doubleTap;
 
     final playlistItemData = _asString(
       _path(renderer, ['playlistItemData', 'videoId']),

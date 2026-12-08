@@ -3,21 +3,34 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
+import '../../data/repositories/repository_providers.dart';
 import '../../player/player_providers.dart';
 
 final isNowPlayingOpenProvider = StateProvider<bool>((ref) => false);
 
-/// Frosted-glass floating mini-player matching the BitChord prototype.
-/// Supports tap to expand and horizontal swipe left/right to skip tracks.
-class FloatingMiniPlayer extends ConsumerWidget {
+/// Frosted stadium-pill floating mini-player matching BitChord (`MiniPlayer.kt`)
+/// with Lumen neon obsidian glass styling, horizontal track swipe, and vertical
+/// pull-up to expand into [NowPlayingScreen].
+class FloatingMiniPlayer extends ConsumerStatefulWidget {
   const FloatingMiniPlayer({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final track = ref.watch(currentTrackProvider).valueOrNull;
+  ConsumerState<FloatingMiniPlayer> createState() => _FloatingMiniPlayerState();
+}
+
+class _FloatingMiniPlayerState extends ConsumerState<FloatingMiniPlayer> {
+  double _pullOffset = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+    final currentTrack = ref.watch(currentTrackProvider).valueOrNull;
+    final resolvingTrack = ref.watch(resolvingTrackProvider);
+    final isLoading =
+        resolvingTrack != null && !(isPlaying && currentTrack?.id == resolvingTrack.id);
+    final track = resolvingTrack ?? currentTrack;
     if (track == null) return const SizedBox.shrink();
 
-    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
     final position = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
     final duration =
         ref.watch(durationProvider).valueOrNull ?? track.duration;
@@ -27,113 +40,174 @@ class FloatingMiniPlayer extends ConsumerWidget {
         ? (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
 
-    return GestureDetector(
-      onTap: () => ref.read(isNowPlayingOpenProvider.notifier).state = true,
-      onHorizontalDragEnd: (details) {
-        final velocity = details.primaryVelocity ?? 0;
-        if (velocity < -250) {
-          handler.skipToNext();
-        } else if (velocity > 250) {
-          handler.skipToPrevious();
-        }
-      },
-      child: GlassContainer(
-        borderRadius: BorderRadius.circular(16),
-        blurSigma: 30,
-        color: LumenColors.glassMiniFill,
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.10),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.50),
-            blurRadius: 32,
-            offset: const Offset(0, 12),
+    return Transform.translate(
+      offset: Offset(0, _pullOffset),
+      child: GestureDetector(
+        onTap: () => ref.read(isNowPlayingOpenProvider.notifier).state = true,
+        onHorizontalDragEnd: (details) {
+          final velocity = details.primaryVelocity ?? 0;
+          if (velocity < -250) {
+            handler.skipToNext();
+          } else if (velocity > 250) {
+            handler.skipToPrevious();
+          }
+        },
+        onVerticalDragUpdate: (details) {
+          if (details.delta.dy < 0 || _pullOffset < 0) {
+            setState(() {
+              _pullOffset =
+                  (_pullOffset + details.delta.dy * 0.45).clamp(-36.0, 0.0);
+            });
+          }
+        },
+        onVerticalDragEnd: (details) {
+          final pulledUp =
+              _pullOffset < -16 || (details.primaryVelocity ?? 0) < -300;
+          setState(() => _pullOffset = 0);
+          if (pulledUp) {
+            ref.read(isNowPlayingOpenProvider.notifier).state = true;
+          }
+        },
+        onVerticalDragCancel: () => setState(() => _pullOffset = 0),
+        child: GlassContainer(
+          borderRadius: BorderRadius.circular(999),
+          blurSigma: 32,
+          color: LumenColors.glassMiniFill,
+          border: Border.all(
+            color: isPlaying
+                ? LumenColors.accent.withValues(alpha: 0.28)
+                : Colors.white.withValues(alpha: 0.12),
+            width: 1,
           ),
-        ],
-        child: SizedBox(
-          height: 58,
-          child: Stack(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Row(
-                  children: [
-                    TrackArtwork(
-                      artworkUrl: track.artworkUrl,
-                      size: 40,
-                      borderRadius: 10,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            track.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                          Text(
-                            track.artist,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Color(0xFFD4D4D8),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () =>
-                          isPlaying ? handler.pause() : handler.play(),
-                      icon: Icon(
-                        isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 26,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    IconButton(
-                      onPressed: handler.skipToNext,
-                      icon: const Icon(
-                        Icons.skip_next_rounded,
-                        color: Colors.white,
-                        size: 26,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ],
-                ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.54),
+              blurRadius: 32,
+              offset: const Offset(0, 12),
+            ),
+            if (isPlaying)
+              BoxShadow(
+                color: LumenColors.accent.withValues(alpha: 0.14),
+                blurRadius: 24,
+                offset: const Offset(0, 4),
               ),
-              Positioned(
-                left: 12,
-                right: 12,
-                bottom: 0,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 2,
-                    backgroundColor: Colors.white.withValues(alpha: 0.10),
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      Colors.white.withValues(alpha: 0.80),
+          ],
+          child: SizedBox(
+            height: 56,
+            child: Stack(
+              children: [
+                Padding(
+                  // BitChord MiniPlayer spacing: 12px horizontal clears pill ends
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      TrackArtwork(
+                        artworkUrl: track.artworkUrl,
+                        size: 40,
+                        borderRadius: 8,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                            Text(
+                              isLoading
+                                  ? 'Resolving stream • ${track.artist}'
+                                  : track.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: LumenColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: isLoading
+                            ? const Center(
+                                child: SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    color: Colors.white,
+                                    strokeWidth: 2.2,
+                                  ),
+                                ),
+                              )
+                            : IconButton(
+                                padding: EdgeInsets.zero,
+                                onPressed: () =>
+                                    isPlaying ? handler.pause() : handler.play(),
+                                icon: Icon(
+                                  isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  color: Colors.white,
+                                  size: 30,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: handler.skipToNext,
+                          icon: const Icon(
+                            Icons.skip_next_rounded,
+                            color: Colors.white,
+                            size: 28,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  // Inset past the stadium pill curve (radius = 28)
+                  left: 28,
+                  right: 28,
+                  bottom: 0,
+                  child: Container(
+                    height: 2,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FractionallySizedBox(
+                        widthFactor: progress,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            gradient: LumenColors.lumenGradient,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

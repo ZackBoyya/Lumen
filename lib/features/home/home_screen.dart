@@ -10,7 +10,11 @@ import '../../data/repositories/repository_providers.dart';
 import '../../player/player_providers.dart';
 import '../auth/ytm_login_sheet.dart';
 import '../search/collection_screen.dart';
+import '../settings/settings_screen.dart';
 
+/// BitChord-modeled Home feed combining crisp wordmark header, sign-in banner,
+/// 4-row horizontal paged Quick Picks/Recents rows, clean artwork shelves,
+/// and Lumen's neon obsidian/magenta/violet/cyan palette.
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
@@ -21,21 +25,26 @@ class HomeScreen extends ConsumerWidget {
     final homeAsync = ref.watch(homeFeedProvider);
     final historyAsync = ref.watch(playHistoryProvider);
     final selectedMood = ref.watch(selectedMoodProvider);
+    final auth = ref.watch(ytmAuthProvider);
 
     return RefreshIndicator(
       color: LumenColors.accent,
       backgroundColor: LumenColors.surface,
       onRefresh: () => ref.refresh(homeFeedProvider.future),
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 175),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 178),
         children: [
-          _buildHeader(context, ref),
+          _buildHeader(context, ref, auth),
           const SizedBox(height: 16),
+          if (!auth.isSignedIn) ...[
+            _SignInBanner(onSignIn: () => YtmLoginSheet.show(context)),
+            const SizedBox(height: 18),
+          ],
           _buildMoodChips(ref, selectedMood),
           const SizedBox(height: 22),
           homeAsync.when(
             loading: () => _buildLoadingState(),
-            error: (err, _) => _buildErrorState(ref),
+            error: (_, _) => _buildErrorState(ref),
             data: (sections) {
               if (sections.isEmpty) {
                 return _buildErrorState(ref);
@@ -48,89 +57,82 @@ class HomeScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildHeader(BuildContext context, WidgetRef ref) {
-    final auth = ref.watch(ytmAuthProvider);
-    final initial = auth.isSignedIn && auth.accountName.isNotEmpty
-        ? auth.accountName.characters.first.toUpperCase()
-        : 'L';
-
+  Widget _buildHeader(BuildContext context, WidgetRef ref, YtmAuthState auth) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        const Column(
+        Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'LUMEN HI-RES',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.2,
-                color: LumenColors.accent,
-              ),
+            Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LumenColors.lumenGradient,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Text(
+                  'LUMEN',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.4,
+                    color: LumenColors.accent,
+                  ),
+                ),
+              ],
             ),
-            SizedBox(height: 2),
-            Text(
+            const SizedBox(height: 3),
+            const Text(
               'Listen Now',
               style: TextStyle(
-                fontSize: 30,
+                fontSize: 32,
                 fontWeight: FontWeight.w800,
-                letterSpacing: -0.6,
+                letterSpacing: -0.7,
                 color: Colors.white,
               ),
             ),
           ],
         ),
-        GestureDetector(
-          onTap: () => YtmLoginSheet.show(context),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Container(
-                width: 38,
-                height: 38,
+        Row(
+          children: [
+            GestureDetector(
+              onTap: () => SettingsScreen.open(context),
+              child: Container(
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: LumenColors.lumenGradient,
+                  color: Colors.white.withValues(alpha: 0.08),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.25),
+                    color: Colors.white.withValues(alpha: 0.14),
+                    width: 0.8,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: LumenColors.accent.withValues(alpha: 0.35),
-                      blurRadius: 12,
-                    ),
-                  ],
                 ),
-                alignment: Alignment.center,
-                child: Text(
-                  initial,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
+                child: const Icon(
+                  Icons.settings_rounded,
+                  color: Colors.white,
+                  size: 20,
                 ),
               ),
-              if (auth.isSignedIn)
-                Positioned(
-                  right: -1,
-                  bottom: -1,
-                  child: Container(
-                    width: 11,
-                    height: 11,
-                    decoration: BoxDecoration(
-                      color: LumenColors.emerald,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: LumenColors.obsidian,
-                        width: 2,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 10),
+            GestureDetector(
+              onTap: () => YtmLoginSheet.show(context),
+              child: LumenAccountAvatar(
+                avatarUrl: auth.avatarUrl,
+                displayName: auth.accountName,
+                isSignedIn: auth.isSignedIn,
+                size: 40,
+                showOnlineBadge: true,
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -149,17 +151,18 @@ class HomeScreen extends ConsumerWidget {
           return GestureDetector(
             onTap: () => ref.read(selectedMoodProvider.notifier).state = mood,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
                 color: active
                     ? Colors.white
-                    : Colors.white.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(10),
+                    : LumenColors.surfaceElevated.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(999),
                 border: Border.all(
                   color: active
                       ? Colors.white
-                      : Colors.white.withValues(alpha: 0.08),
+                      : Colors.white.withValues(alpha: 0.10),
                 ),
               ),
               child: Text(
@@ -167,7 +170,9 @@ class HomeScreen extends ConsumerWidget {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: active ? Colors.black : Colors.white.withValues(alpha: 0.9),
+                  color: active
+                      ? LumenColors.obsidian
+                      : Colors.white.withValues(alpha: 0.88),
                 ),
               ),
             ),
@@ -189,7 +194,6 @@ class HomeScreen extends ConsumerWidget {
     for (var sIdx = 0; sIdx < sections.length; sIdx++) {
       final section = sections[sIdx];
 
-      // Section Header
       widgets.add(_SectionHeader(
         title: section.title,
         subtitle: section.subtitle,
@@ -203,22 +207,18 @@ class HomeScreen extends ConsumerWidget {
       widgets.add(const SizedBox(height: 12));
 
       if (section.items.isNotEmpty) {
-        // Horizontal Carousel of Mixes / Playlists / Albums
         widgets.add(_BrowseItemCarousel(items: section.items));
         widgets.add(const SizedBox(height: 26));
       } else if (section.tracks.length >= 6 && sIdx <= 1) {
-        // 4-Row Horizontal Paged Song Mixes Shelf (YT Music style)
         widgets.add(_FourRowSongShelf(tracks: section.tracks));
         widgets.add(const SizedBox(height: 26));
       } else if (section.tracks.isNotEmpty) {
-        // Horizontal Song Carousel
         widgets.add(_TrackCarousel(tracks: section.tracks));
         widgets.add(const SizedBox(height: 26));
       }
 
-      // Insert Recently Played grid after the first section
       if (sIdx == 0 && history.isNotEmpty) {
-        widgets.add(const _SectionHeader(title: 'Recently Played'));
+        widgets.add(const _SectionHeader(title: 'Recents'));
         widgets.add(const SizedBox(height: 12));
         widgets.add(_RecentlyPlayedGrid(history: history));
         widgets.add(const SizedBox(height: 26));
@@ -235,40 +235,48 @@ class HomeScreen extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 140,
-          height: 20,
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(6),
+        const LumenShimmerBox(width: 140, height: 22, borderRadius: 8),
+        const SizedBox(height: 14),
+        for (var i = 0; i < 4; i++) ...[
+          const Row(
+            children: [
+              LumenShimmerBox(width: 48, height: 48, borderRadius: 8),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LumenShimmerBox(width: 180, height: 14, borderRadius: 6),
+                    SizedBox(height: 6),
+                    LumenShimmerBox(width: 110, height: 11, borderRadius: 6),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ),
+          const SizedBox(height: 12),
+        ],
+        const SizedBox(height: 14),
+        const LumenShimmerBox(width: 160, height: 22, borderRadius: 8),
         const SizedBox(height: 14),
         SizedBox(
-          height: 176,
+          height: 196,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            itemCount: 4,
+            itemCount: 3,
             separatorBuilder: (_, _) => const SizedBox(width: 14),
-            itemBuilder: (_, _) => Container(
-              width: 156,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(16),
-              ),
+            itemBuilder: (_, _) => const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LumenShimmerBox(width: 152, height: 152, borderRadius: 12),
+                SizedBox(height: 10),
+                LumenShimmerBox(width: 120, height: 13, borderRadius: 6),
+                SizedBox(height: 5),
+                LumenShimmerBox(width: 82, height: 11, borderRadius: 6),
+              ],
             ),
           ),
         ),
-        const SizedBox(height: 28),
-        for (var i = 0; i < 4; i++)
-          Container(
-            height: 60,
-            margin: const EdgeInsets.only(bottom: 10),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
       ],
     );
   }
@@ -276,36 +284,118 @@ class HomeScreen extends ConsumerWidget {
   Widget _buildErrorState(WidgetRef ref) {
     return GlassContainer(
       borderRadius: BorderRadius.circular(20),
-      padding: const EdgeInsets.all(20),
+      color: LumenColors.glassFill,
+      padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          const Icon(Icons.wifi_off_rounded,
-              size: 36, color: LumenColors.textSecondary),
+          const Icon(
+            Icons.wifi_off_rounded,
+            size: 38,
+            color: LumenColors.textSecondary,
+          ),
           const SizedBox(height: 12),
           const Text(
-            'Unable to reach YouTube Music',
+            'Unable to reach YouTube Music feed',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 6),
-          Text(
-            'Check your internet connection or switch to Search / Library.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              color: Colors.white.withValues(alpha: 0.65),
-            ),
+          const Text(
+            'Pull down or tap retry to reconnect.',
+            style: TextStyle(fontSize: 13, color: LumenColors.textSecondary),
           ),
           const SizedBox(height: 16),
           ElevatedButton(
-            onPressed: () => ref.invalidate(homeFeedProvider),
             style: ElevatedButton.styleFrom(
               backgroundColor: LumenColors.accent,
               foregroundColor: Colors.white,
               shape: const StadiumBorder(),
             ),
+            onPressed: () => ref.invalidate(homeFeedProvider),
             child: const Text('Retry'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SignInBanner extends StatelessWidget {
+  const _SignInBanner({required this.onSignIn});
+  final VoidCallback onSignIn;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onSignIn,
+      child: GlassContainer(
+        borderRadius: BorderRadius.circular(18),
+        color: LumenColors.surfaceElevated.withValues(alpha: 0.72),
+        border: Border.all(
+          color: LumenColors.accent.withValues(alpha: 0.30),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                gradient: LumenColors.lumenGradient,
+              ),
+              child: const Icon(
+                Icons.person_outline_rounded,
+                color: Colors.white,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Sign in to YouTube Music',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    'Sync mixes, library playlists & age-restricted tracks',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: LumenColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: LumenColors.accent.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: LumenColors.accent.withValues(alpha: 0.45),
+                ),
+              ),
+              child: const Text(
+                'Connect',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -328,57 +418,48 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (subtitle.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
-                  child: Text(
-                    subtitle.toUpperCase(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.9,
-                      color: LumenColors.textSecondary,
-                    ),
-                  ),
-                ),
               Text(
                 title,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 20,
+                  fontSize: 19,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: -0.4,
+                  letterSpacing: -0.3,
                   color: Colors.white,
                 ),
               ),
+              if (subtitle.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: LumenColors.textSecondary,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
         if (actionLabel != null && onAction != null)
           GestureDetector(
             onTap: onAction,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-              ),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 12, bottom: 2),
               child: Text(
                 actionLabel!,
                 style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: LumenColors.accent,
                 ),
               ),
             ),
@@ -388,14 +469,15 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _BrowseItemCarousel extends ConsumerWidget {
+/// Clean BitChord `ShelfCard` carousel without intrusive corner overlays.
+class _BrowseItemCarousel extends StatelessWidget {
   const _BrowseItemCarousel({required this.items});
   final List<BrowseItem> items;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     return SizedBox(
-      height: 206,
+      height: 204,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: items.length,
@@ -415,34 +497,13 @@ class _BrowseItemCarousel extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Stack(
-                    children: [
-                      TrackArtwork(
-                        artworkUrl: item.artworkUrl,
-                        size: 152,
-                        borderRadius:
-                            item.type == BrowseItemType.artist ? 76 : 16,
-                      ),
-                      Positioned(
-                        right: 8,
-                        bottom: 8,
-                        child: Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.65),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.play_arrow_rounded,
-                            color: Colors.white,
-                            size: 20,
-                          ),
-                        ),
-                      ),
-                    ],
+                  TrackArtwork(
+                    artworkUrl: item.artworkUrl,
+                    size: 152,
+                    borderRadius:
+                        item.type == BrowseItemType.artist ? 76 : 12,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Text(
                     item.title,
                     maxLines: 1,
@@ -458,7 +519,7 @@ class _BrowseItemCarousel extends ConsumerWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 12.5,
                       color: LumenColors.textSecondary,
                     ),
                   ),
@@ -478,37 +539,49 @@ class _TrackCarousel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final currentId = ref.watch(currentTrackProvider).valueOrNull?.id;
+    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+
     return SizedBox(
-      height: 198,
+      height: 202,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: tracks.length,
         separatorBuilder: (_, _) => const SizedBox(width: 14),
         itemBuilder: (context, index) {
           final track = tracks[index];
+          final isCurrent = track.id == currentId;
           return GestureDetector(
             onTap: () => ref
                 .read(playbackControllerProvider)
                 .playQueue(tracks, initialIndex: index),
+            onLongPress: () => TrackActionSheet.show(context, ref, track),
             child: SizedBox(
-              width: 144,
+              width: 152,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TrackArtwork(
-                    artworkUrl: track.artworkUrl,
-                    size: 144,
-                    borderRadius: 16,
+                  Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      TrackArtwork(
+                        artworkUrl: track.artworkUrl,
+                        size: 152,
+                        borderRadius: 12,
+                      ),
+                      if (isCurrent && isPlaying)
+                        const PlayingEqualizerBars(size: 26),
+                    ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Text(
                     track.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      color: isCurrent ? LumenColors.cyan : Colors.white,
                     ),
                   ),
                   Text(
@@ -516,7 +589,7 @@ class _TrackCarousel extends ConsumerWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 12.5,
                       color: LumenColors.textSecondary,
                     ),
                   ),
@@ -530,7 +603,7 @@ class _TrackCarousel extends ConsumerWidget {
   }
 }
 
-/// 4-row horizontal paged shelf matching YouTube Music's "Quick picks / Song mixes".
+/// 4-row horizontal paged shelf matching BitChord `RecentShelf` (`CompactTrackRow`).
 class _FourRowSongShelf extends ConsumerWidget {
   const _FourRowSongShelf({required this.tracks});
   final List<Track> tracks;
@@ -538,24 +611,29 @@ class _FourRowSongShelf extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final pageCount = (tracks.length / 4).ceil();
+    final currentId = ref.watch(currentTrackProvider).valueOrNull?.id;
+    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+
     return SizedBox(
-      height: 268,
+      height: 256,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: pageCount,
-        separatorBuilder: (_, _) => const SizedBox(width: 16),
+        separatorBuilder: (_, _) => const SizedBox(width: 14),
         itemBuilder: (context, pageIdx) {
           final start = pageIdx * 4;
           final end = (start + 4).clamp(0, tracks.length);
           final columnTracks = tracks.sublist(start, end);
 
           return SizedBox(
-            width: MediaQuery.of(context).size.width - 72,
+            width: MediaQuery.of(context).size.width - 64,
             child: Column(
               children: [
                 for (var i = 0; i < columnTracks.length; i++)
-                  _SongMixRow(
+                  _CompactTrackRow(
                     track: columnTracks[i],
+                    isCurrent: columnTracks[i].id == currentId,
+                    isPlaying: columnTracks[i].id == currentId && isPlaying,
                     onTap: () => ref
                         .read(playbackControllerProvider)
                         .playQueue(tracks, initialIndex: start + i),
@@ -569,24 +647,40 @@ class _FourRowSongShelf extends ConsumerWidget {
   }
 }
 
-class _SongMixRow extends ConsumerWidget {
-  const _SongMixRow({required this.track, required this.onTap});
+class _CompactTrackRow extends ConsumerWidget {
+  const _CompactTrackRow({
+    required this.track,
+    required this.isCurrent,
+    required this.isPlaying,
+    required this.onTap,
+  });
+
   final Track track;
+  final bool isCurrent;
+  final bool isPlaying;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      onLongPress: () => TrackActionSheet.show(context, ref, track),
+      borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Row(
           children: [
-            TrackArtwork(
-              artworkUrl: track.artworkUrl,
-              size: 50,
-              borderRadius: 10,
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                TrackArtwork(
+                  artworkUrl: track.artworkUrl,
+                  size: 48,
+                  borderRadius: 7,
+                ),
+                if (isCurrent && isPlaying)
+                  const PlayingEqualizerBars(size: 20),
+              ],
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -597,66 +691,33 @@ class _SongMixRow extends ConsumerWidget {
                     track.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
+                    style: TextStyle(
+                      fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: Colors.white,
+                      color: isCurrent ? LumenColors.cyan : Colors.white,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 1),
                   Text(
                     track.artist,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       color: LumenColors.textSecondary,
                     ),
                   ),
                 ],
               ),
             ),
-            PopupMenuButton<String>(
+            IconButton(
               icon: const Icon(
                 Icons.more_vert_rounded,
                 size: 20,
                 color: LumenColors.textSecondary,
               ),
-              color: LumenColors.modalSurface,
-              onSelected: (value) async {
-                if (value == 'queue') {
-                  final resolved = await ref
-                          .read(musicRepositoryProvider)
-                          .resolvePlayableTrack(track) ??
-                      track;
-                  await ref.read(audioHandlerProvider).appendToQueue(resolved);
-                  if (context.mounted) {
-                    showLumenToast(context, 'Added to Up Next');
-                  }
-                } else if (value == 'like') {
-                  final liked = await ref
-                      .read(libraryRepositoryProvider)
-                      .toggleLike(track);
-                  if (context.mounted) {
-                    showLumenToast(
-                      context,
-                      liked ? 'Added to Liked Songs' : 'Removed from Liked Songs',
-                    );
-                  }
-                } else if (value == 'download') {
-                  showLumenToast(context, 'Downloading ${track.title}...');
-                  await ref.read(libraryRepositoryProvider).downloadTrack(track);
-                  if (context.mounted) {
-                    showLumenToast(context, 'Saved for offline playback');
-                  }
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'queue', child: Text('Add to Queue')),
-                PopupMenuItem(value: 'like', child: Text('Like / Unlike')),
-                PopupMenuItem(
-                    value: 'download', child: Text('Download Offline')),
-              ],
+              onPressed: () => TrackActionSheet.show(context, ref, track),
+              visualDensity: VisualDensity.compact,
             ),
           ],
         ),
@@ -671,6 +732,7 @@ class _RecentlyPlayedGrid extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final currentId = ref.watch(currentTrackProvider).valueOrNull?.id;
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -678,25 +740,32 @@ class _RecentlyPlayedGrid extends ConsumerWidget {
         crossAxisCount: 2,
         mainAxisSpacing: 12,
         crossAxisSpacing: 12,
-        childAspectRatio: 2.5,
+        childAspectRatio: 2.55,
       ),
       itemCount: history.take(4).length,
       itemBuilder: (context, index) {
         final track = history[index];
+        final isCurrent = track.id == currentId;
         return GestureDetector(
           onTap: () => ref
               .read(playbackControllerProvider)
               .playQueue(history, initialIndex: index),
+          onLongPress: () => TrackActionSheet.show(context, ref, track),
           child: GlassContainer(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(14),
             color: LumenColors.glassFill,
-            padding: const EdgeInsets.all(10),
+            border: Border.all(
+              color: isCurrent
+                  ? LumenColors.accent.withValues(alpha: 0.45)
+                  : LumenColors.glassBorder,
+            ),
+            padding: const EdgeInsets.all(9),
             child: Row(
               children: [
                 TrackArtwork(
                   artworkUrl: track.artworkUrl,
-                  size: 46,
-                  borderRadius: 10,
+                  size: 44,
+                  borderRadius: 8,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -708,10 +777,10 @@ class _RecentlyPlayedGrid extends ConsumerWidget {
                         track.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
+                        style: TextStyle(
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                          color: isCurrent ? LumenColors.cyan : Colors.white,
                         ),
                       ),
                       Text(

@@ -121,7 +121,9 @@ class InnerTubeService {
     if (data == null) return const [];
     final tracks = InnerTubeParsers.parseBrowseTracks(data);
     if (tracks.isEmpty && !isWatchPlaylist) {
-      return fetchWatchPlaylist(browseId);
+      final audioPlaylistId =
+          InnerTubeParsers.extractBrowseAudioPlaylistId(data) ?? browseId;
+      return fetchWatchPlaylist(audioPlaylistId);
     }
     return tracks;
   }
@@ -175,7 +177,8 @@ class InnerTubeService {
     return InnerTubeParsers.parseLibraryPlaylists(data);
   }
 
-  Future<String> fetchAccountName() async {
+  Future<({String name, String handle, String avatarUrl})>
+      fetchAccountProfile() async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '/account/account_menu',
@@ -184,11 +187,16 @@ class InnerTubeService {
         },
       );
       final data = response.data;
-      if (data == null) return '';
-      return InnerTubeParsers.parseAccountName(data);
+      if (data == null) return (name: '', handle: '', avatarUrl: '');
+      return InnerTubeParsers.parseAccountProfile(data);
     } catch (_) {
-      return '';
+      return (name: '', handle: '', avatarUrl: '');
     }
+  }
+
+  Future<String> fetchAccountName() async {
+    final profile = await fetchAccountProfile();
+    return profile.name;
   }
 
   Future<void> setLikeStatus(String videoId, {required bool like}) async {

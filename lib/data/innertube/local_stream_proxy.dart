@@ -40,17 +40,12 @@ typedef PlaybackRefusedCallback = void Function(
 /// playback speed, using matching per-client headers and refresh on refusal.
 class LocalStreamProxy {
   LocalStreamProxy({
-    required YoutubeExplode yt,
+    required this._yt,
     http.Client Function()? clientFactory,
-    Future<AudioOnlyStreamInfo?> Function(String videoId, int preferredTag)?
-        refreshStream,
-    ProxyStreamRefresh? refreshStreamWithHeaders,
-    PlaybackRefusedCallback? onPlaybackRefused,
-  })  : _yt = yt,
-        _clientFactory = clientFactory ?? http.Client.new,
-        _refreshStream = refreshStream,
-        _refreshStreamWithHeaders = refreshStreamWithHeaders,
-        _onPlaybackRefused = onPlaybackRefused;
+    this._refreshStream,
+    this._refreshStreamWithHeaders,
+    this._onPlaybackRefused,
+  }) : _clientFactory = clientFactory ?? http.Client.new;
 
   static const Set<int> _refusalCodes = {403, 404, 410};
   static const int _maxEmptyRanges = 3;

@@ -94,13 +94,11 @@ typedef _ResolvedCandidate = ({
 class StreamResolver {
   StreamResolver({
     YoutubeExplode? yt,
-    String Function()? cookieBuilder,
-    BotGuardBridge? bridge,
+    this._cookieBuilder,
+    this._bridge,
     Dio? dio,
     http.Client Function()? httpClientFactory,
   })  : _ytOverride = yt,
-        _cookieBuilder = cookieBuilder,
-        _bridge = bridge,
         _dio = dio ?? DioClient.createGeneralDio(),
         _httpClientFactory = httpClientFactory ?? http.Client.new;
 
@@ -449,12 +447,16 @@ class StreamResolver {
       return null;
     }
 
+    final resolvedPlayerUrl = jsPath.startsWith('http')
+        ? jsPath
+        : 'https://www.youtube.com$jsPath';
+    final bridgeSts = await _bridge?.resolvePlayerSts(resolvedPlayerUrl);
+    final effectiveSts = (bridgeSts != null && bridgeSts > 0) ? bridgeSts : sts;
+
     final config = _WatchSessionConfig(
-      sts: sts,
+      sts: effectiveSts,
       visitorData: visitorData,
-      playerUrl: jsPath.startsWith('http')
-          ? jsPath
-          : 'https://www.youtube.com$jsPath',
+      playerUrl: resolvedPlayerUrl,
       userAgent: userAgent,
       fetchedAt: DateTime.now(),
     );
@@ -875,20 +877,17 @@ class StreamResolver {
     required Set<String> excluded,
   }) async {
     final clientsToTry = <(String profileId, YoutubeApiClient apiClient)>[
-      ('ANDROID_VR', YoutubeApiClient.androidVr),
-      ('IOS', YoutubeApiClient.ios),
       ('ANDROID_SDKLESS', YoutubeApiClient.androidSdkless),
-      ('TVHTML5', YoutubeApiClient.tv),
-      ('ANDROID', YoutubeApiClient.android),
+      ('IOS', YoutubeApiClient.ios),
+      ('ANDROID_VR', YoutubeApiClient.androidVr),
     ];
 
     for (final entry in clientsToTry) {
       if (excluded.contains(entry.$1)) continue;
       try {
-        final manifest = await _yt.videos.streamsClient.getManifest(
-          videoId,
-          ytClients: [entry.$2],
-        );
+        final manifest = await _yt.videos.streamsClient
+            .getManifest(videoId, ytClients: [entry.$2])
+            .timeout(const Duration(seconds: 6));
         final audioStreams = manifest.audioOnly.toList();
         if (audioStreams.isEmpty) continue;
 

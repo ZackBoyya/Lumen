@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:youtube_explode_dart/js_challenge.dart';
@@ -19,6 +20,9 @@ abstract interface class BotGuardBridge {
     String? encryptedSig,
     String? nParam,
   });
+
+  /// Returns canonical player signatureTimestamp (STS) if known for [playerUrl].
+  Future<int?> resolvePlayerSts(String playerUrl) async => null;
 }
 
 final webViewJsBridgeProvider = Provider<WebViewJsBridge>((ref) {
@@ -55,6 +59,16 @@ class HiddenWebViewHost extends ConsumerWidget {
 /// and YouTube player EJS challenges inside the device's native WebView.
 class WebViewJsBridge implements BotGuardBridge {
   static final Uri _originUri = Uri.parse('https://www.youtube.com/robots.txt');
+  static const String _zemerConfigsUrl =
+      'https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json';
+  static const String _ejsLib09Url =
+      'https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt.solver.lib.min.js';
+  static const String _ejsCore09Url =
+      'https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt.solver.core.min.js';
+  static final RegExp _hashRegex = RegExp(r'/player/([a-f0-9]{8})/');
+  static final RegExp _sigExprRegex =
+      RegExp(r'^[A-Za-z0-9$_]{1,8}\(\d+,\d+,INPUT\)$');
+  static final RegExp _nClassRegex = RegExp(r'^[A-Za-z0-9$_]{1,8}$');
 
   WebViewController? _controller;
   Completer<void> _pageReady = Completer<void>();
@@ -72,6 +86,12 @@ class WebViewJsBridge implements BotGuardBridge {
   Future<void>? _ejsLoadLock;
   bool _ejsLoaded = false;
   Timer? _warmupTimer;
+
+  Map<String, dynamic>? _zemerConfigs;
+  DateTime? _zemerConfigsFetchedAt;
+  final Map<String, String> _playerJsCache = {};
+  String? _loadedZemerHash;
+  Future<bool>? _zemerLoadLock;
 
   bool get isSupported =>
       !_disposed && WebViewPlatform.instance != null;
@@ -412,6 +432,25 @@ return await window.__lumenMintPo($bindingJson);
     }
   }
 
+  Future<String> _fetchEjsModules() async {
+    try {
+      final responses = await Future.wait([
+        http.get(Uri.parse(_ejsLib09Url)).timeout(const Duration(seconds: 8)),
+        http.get(Uri.parse(_ejsCore09Url)).timeout(const Duration(seconds: 8)),
+      ]);
+      if (responses[0].statusCode == 200 && responses[1].statusCode == 200) {
+        return '''
+${responses[0].body}
+Object.assign(globalThis, lib);
+${responses[1].body}
+''';
+      }
+    } catch (e) {
+      debugPrint('WebViewJsBridge EJS 0.9.0 fetch skipped ($e); using bundled EJS');
+    }
+    return EJSBuilder.getJSModules();
+  }
+
   Future<void> _ensureEjsLoaded() async {
     if (_ejsLoaded) return;
     final inFlight = _ejsLoadLock;
@@ -424,7 +463,7 @@ return await window.__lumenMintPo($bindingJson);
       if (ctrl == null) {
         throw StateError('WebView unavailable for EJS loading');
       }
-      final modules = await EJSBuilder.getJSModules();
+      final modules = await _fetchEjsModules();
       final workerSource = '''
 $modules;
 globalThis.jsc = jsc;
@@ -533,6 +572,137 @@ return Boolean(window.__lumenSolveInWorker);
     }
   }
 
+  String? _extractHash(String playerUrl) =>
+      _hashRegex.firstMatch(playerUrl)?.group(1);
+
+  String _canonicalIasUrl(String playerUrl) {
+    final hash = _extractHash(playerUrl);
+    if (hash == null) return playerUrl;
+    return 'https://www.youtube.com/s/player/$hash/player_ias.vflset/en_GB/base.js';
+  }
+
+  Future<Map<String, dynamic>?> _getZemerConfigForHash(
+    String hash, {
+    bool forceRefresh = false,
+  }) async {
+    final stale = _zemerConfigsFetchedAt == null ||
+        DateTime.now().difference(_zemerConfigsFetchedAt!) >
+            const Duration(hours: 6);
+    if (forceRefresh || _zemerConfigs == null || stale) {
+      try {
+        final resp = await http
+            .get(Uri.parse(_zemerConfigsUrl))
+            .timeout(const Duration(seconds: 6));
+        if (resp.statusCode == 200) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map<String, dynamic> && decoded['players'] is Map) {
+            _zemerConfigs =
+                Map<String, dynamic>.from(decoded['players'] as Map);
+            _zemerConfigsFetchedAt = DateTime.now();
+          }
+        }
+      } catch (e) {
+        debugPrint('WebViewJsBridge zemer-cipher config fetch error: $e');
+      }
+    }
+    final players = _zemerConfigs;
+    if (players == null) return null;
+    final entry = players[hash];
+    if (entry is Map) {
+      return Map<String, dynamic>.from(entry);
+    }
+    return null;
+  }
+
+  @override
+  Future<int?> resolvePlayerSts(String playerUrl) async {
+    final hash = _extractHash(playerUrl);
+    if (hash == null) return null;
+    final cfg = await _getZemerConfigForHash(hash);
+    final sts = cfg?['sts'];
+    return sts is num ? sts.toInt() : int.tryParse(sts?.toString() ?? '');
+  }
+
+  Future<bool> _ensureZemerCipherLoaded(String playerUrl) async {
+    final hash = _extractHash(playerUrl);
+    if (hash == null) return false;
+    if (_loadedZemerHash == hash) return true;
+
+    final existingLock = _zemerLoadLock;
+    if (existingLock != null) {
+      await existingLock;
+      return _loadedZemerHash == hash;
+    }
+
+    final future = () async {
+      final cfg = await _getZemerConfigForHash(hash);
+      if (cfg == null) return false;
+
+      final sigExprRaw = cfg['sig']?.toString() ?? '';
+      final nClassRaw = cfg['nClass']?.toString() ?? '';
+      if (!_sigExprRegex.hasMatch(sigExprRaw) ||
+          !_nClassRegex.hasMatch(nClassRaw)) {
+        return false;
+      }
+
+      var playerJs = _playerJsCache[hash];
+      if (playerJs == null || playerJs.isEmpty) {
+        final iasUrl = _canonicalIasUrl(playerUrl);
+        final resp = await http
+            .get(Uri.parse(iasUrl))
+            .timeout(const Duration(seconds: 10));
+        if (resp.statusCode != 200 || resp.body.isEmpty) return false;
+        playerJs = resp.body;
+        _playerJsCache[hash] = playerJs;
+      }
+
+      final sigExpr = sigExprRaw.replaceAll('INPUT', 'sig');
+      final exportCode =
+          '; window._lumenSig = function(sig){ try { return $sigExpr; } catch(e) { return null; } }; '
+          'window._lumenN = function(n){ try { var u=new g.$nClassRaw("https://x.googlevideo.com/videoplayback?n="+n,true); '
+          'var t=u.get("n"); return (t&&t!==n)?t:n; } catch(e) { return n; } }; ';
+
+      final modified = playerJs.replaceFirst(
+        '})(_yt_player);',
+        '$exportCode })(_yt_player);',
+      );
+      if (modified == playerJs) return false;
+
+      final modifiedJson = jsonEncode(modified);
+      final ok = await _evalAsync(
+        '''
+let frame = document.getElementById('__lumenCipherFrame');
+if (frame) frame.remove();
+frame = document.createElement('iframe');
+frame.id = '__lumenCipherFrame';
+frame.style.display = 'none';
+(document.body || document.documentElement).appendChild(frame);
+const iw = frame.contentWindow;
+if (!iw) throw new Error('Cipher iframe missing contentWindow');
+iw.eval($modifiedJson);
+return typeof iw._lumenSig === 'function' && typeof iw._lumenN === 'function';
+''',
+        timeout: const Duration(seconds: 15),
+      );
+      if (ok == true) {
+        _loadedZemerHash = hash;
+        debugPrint('WebViewJsBridge: ZemerCipher ready for player $hash');
+        return true;
+      }
+      return false;
+    }();
+
+    _zemerLoadLock = future;
+    try {
+      return await future;
+    } catch (e) {
+      debugPrint('WebViewJsBridge ZemerCipher load failed: $e');
+      return false;
+    } finally {
+      _zemerLoadLock = null;
+    }
+  }
+
   @override
   Future<({String? sig, String? n})> solvePlayerChallenges({
     required String playerUrl,
@@ -545,9 +715,47 @@ return Boolean(window.__lumenSolveInWorker);
       return (sig: null, n: null);
     }
 
+    // 1. ZemerCipher + canonical player_ias inside isolated same-origin iframe
+    // (BitChord's fast path; avoids EJS AST & player_es6_tcl DOM issues).
+    try {
+      final zemerReady = await _ensureZemerCipherLoaded(playerUrl);
+      if (zemerReady) {
+        final sigJson = jsonEncode(encryptedSig);
+        final nJson = jsonEncode(nParam);
+        final res = await _evalAsync(
+          '''
+const frame = document.getElementById('__lumenCipherFrame');
+const iw = frame && frame.contentWindow;
+if (!iw) throw new Error('Cipher iframe disposed');
+const sIn = $sigJson;
+const nIn = $nJson;
+return {
+  sig: sIn ? (iw._lumenSig ? iw._lumenSig(sIn) : null) : null,
+  n: nIn ? (iw._lumenN ? iw._lumenN(nIn) : null) : null
+};
+''',
+          timeout: const Duration(seconds: 8),
+        );
+        if (res is Map) {
+          final sig = res['sig'] as String?;
+          final n = res['n'] as String?;
+          final sigOk =
+              encryptedSig == null || encryptedSig.isEmpty || (sig != null && sig.isNotEmpty);
+          final nOk = nParam == null || nParam.isEmpty || (n != null && n.isNotEmpty);
+          if (sigOk && nOk) {
+            return (sig: sig, n: n);
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('WebViewJsBridge ZemerCipher solve fallback to EJS: $e');
+      _loadedZemerHash = null;
+    }
+
+    // 2. Fallback: EJS solver using canonical player_ias.
     await _ensureEjsLoaded();
 
-    final playerUrlJson = jsonEncode(playerUrl);
+    final playerUrlJson = jsonEncode(_canonicalIasUrl(playerUrl));
     final sigJson = jsonEncode(encryptedSig);
     final nJson = jsonEncode(nParam);
 
@@ -562,7 +770,7 @@ return await window.__lumenSolveInWorker({
   nChallenge: $nJson
 });
 ''',
-      timeout: const Duration(seconds: 30),
+      timeout: const Duration(seconds: 24),
     );
 
     if (res is Map) {

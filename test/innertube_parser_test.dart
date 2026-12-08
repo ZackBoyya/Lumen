@@ -283,4 +283,46 @@ void main() {
       equals('https://lh3.googleusercontent.com/album-art=w544-h544-l90-rj'),
     );
   });
+
+  test('extractBrowseAudioPlaylistId resolves OLAK playlist fallback from album header',
+      () {
+    final mockAlbumHeader = <String, dynamic>{
+      'contents': {
+        'twoColumnBrowseResultsRenderer': {
+          'tabs': [
+            {
+              'tabRenderer': {
+                'content': {
+                  'sectionListRenderer': {
+                    'contents': [
+                      {
+                        'musicResponsiveHeaderRenderer': {
+                          'buttons': [
+                            {
+                              'musicPlayButtonRenderer': {
+                                'playNavigationEndpoint': {
+                                  'watchPlaylistEndpoint': {
+                                    'playlistId': 'OLAK5uy_mockAlbumList'
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    };
+
+    expect(
+      InnerTubeParsers.extractBrowseAudioPlaylistId(mockAlbumHeader),
+      equals('OLAK5uy_mockAlbumList'),
+    );
+  });
 }

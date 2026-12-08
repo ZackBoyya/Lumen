@@ -11,12 +11,16 @@ class YtmAuthState {
     this.cookie = '',
     this.sapisid = '',
     this.accountName = '',
+    this.accountHandle = '',
+    this.avatarUrl = '',
     this.isSyncing = false,
   });
 
   final String cookie;
   final String sapisid;
   final String accountName;
+  final String accountHandle;
+  final String avatarUrl;
   final bool isSyncing;
 
   bool get isSignedIn => cookie.isNotEmpty && sapisid.isNotEmpty;
@@ -25,12 +29,16 @@ class YtmAuthState {
     String? cookie,
     String? sapisid,
     String? accountName,
+    String? accountHandle,
+    String? avatarUrl,
     bool? isSyncing,
   }) {
     return YtmAuthState(
       cookie: cookie ?? this.cookie,
       sapisid: sapisid ?? this.sapisid,
       accountName: accountName ?? this.accountName,
+      accountHandle: accountHandle ?? this.accountHandle,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
       isSyncing: isSyncing ?? this.isSyncing,
     );
   }
@@ -44,6 +52,8 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
             cookie: _prefs.getString(_kCookie) ?? '',
             sapisid: _prefs.getString(_kSapisid) ?? '',
             accountName: _prefs.getString(_kAccountName) ?? '',
+            accountHandle: _prefs.getString(_kAccountHandle) ?? '',
+            avatarUrl: _prefs.getString(_kAvatarUrl) ?? '',
           ),
         );
 
@@ -52,6 +62,8 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
   static const _kCookie = 'lumen_ytm_cookie';
   static const _kSapisid = 'lumen_ytm_sapisid';
   static const _kAccountName = 'lumen_ytm_account_name';
+  static const _kAccountHandle = 'lumen_ytm_account_handle';
+  static const _kAvatarUrl = 'lumen_ytm_avatar_url';
   static const String origin = 'https://music.youtube.com';
 
   static String extractSapisid(String rawCookie) {
@@ -86,7 +98,12 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
     };
   }
 
-  Future<bool> saveCookie(String rawCookie, {String? accountName}) async {
+  Future<bool> saveCookie(
+    String rawCookie, {
+    String? accountName,
+    String? accountHandle,
+    String? avatarUrl,
+  }) async {
     final cleaned = rawCookie.trim();
     final sapisid = extractSapisid(cleaned);
     if (cleaned.isEmpty || sapisid.isEmpty) return false;
@@ -94,24 +111,63 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
     final name = (accountName ?? '').trim().isNotEmpty
         ? accountName!.trim()
         : (state.accountName.isNotEmpty ? state.accountName : 'YouTube Music');
+    final handle = (accountHandle ?? '').trim().isNotEmpty
+        ? accountHandle!.trim()
+        : state.accountHandle;
+    final avatar = (avatarUrl ?? '').trim().isNotEmpty
+        ? avatarUrl!.trim()
+        : state.avatarUrl;
 
     state = state.copyWith(
       cookie: cleaned,
       sapisid: sapisid,
       accountName: name,
+      accountHandle: handle,
+      avatarUrl: avatar,
     );
 
     await _prefs.setString(_kCookie, cleaned);
     await _prefs.setString(_kSapisid, sapisid);
     await _prefs.setString(_kAccountName, name);
+    if (handle.isNotEmpty) {
+      await _prefs.setString(_kAccountHandle, handle);
+    }
+    if (avatar.isNotEmpty) {
+      await _prefs.setString(_kAvatarUrl, avatar);
+    }
     return true;
   }
 
+  Future<void> setAccountProfile({
+    required String name,
+    String handle = '',
+    String avatarUrl = '',
+  }) async {
+    final nextName = name.trim().isNotEmpty ? name.trim() : state.accountName;
+    final nextHandle =
+        handle.trim().isNotEmpty ? handle.trim() : state.accountHandle;
+    final nextAvatar =
+        avatarUrl.trim().isNotEmpty ? avatarUrl.trim() : state.avatarUrl;
+
+    state = state.copyWith(
+      accountName: nextName,
+      accountHandle: nextHandle,
+      avatarUrl: nextAvatar,
+    );
+
+    if (nextName.isNotEmpty) {
+      await _prefs.setString(_kAccountName, nextName);
+    }
+    if (nextHandle.isNotEmpty) {
+      await _prefs.setString(_kAccountHandle, nextHandle);
+    }
+    if (nextAvatar.isNotEmpty) {
+      await _prefs.setString(_kAvatarUrl, nextAvatar);
+    }
+  }
+
   Future<void> setAccountName(String name) async {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return;
-    state = state.copyWith(accountName: trimmed);
-    await _prefs.setString(_kAccountName, trimmed);
+    await setAccountProfile(name: name);
   }
 
   void setSyncing(bool syncing) {
@@ -123,6 +179,8 @@ class YtmAuthNotifier extends StateNotifier<YtmAuthState> {
     await _prefs.remove(_kCookie);
     await _prefs.remove(_kSapisid);
     await _prefs.remove(_kAccountName);
+    await _prefs.remove(_kAccountHandle);
+    await _prefs.remove(_kAvatarUrl);
   }
 }
 

@@ -9,7 +9,7 @@ class DioClient {
   static const Map<String, dynamic> innerTubeContext = {
     'client': {
       'clientName': 'WEB_REMIX',
-      'clientVersion': '1.20241118.01.00',
+      'clientVersion': '1.20260707.12.00',
       'hl': 'en',
       'gl': 'US',
       'platform': 'DESKTOP',
@@ -30,10 +30,10 @@ class DioClient {
           'Origin': 'https://music.youtube.com',
           'Referer': 'https://music.youtube.com/',
           'X-YouTube-Client-Name': '67',
-          'X-YouTube-Client-Version': '1.20241118.01.00',
+          'X-YouTube-Client-Version': '1.20260707.12.00',
           'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-              '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              '(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
         },
       ),
     );

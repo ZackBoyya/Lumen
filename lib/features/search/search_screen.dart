@@ -8,10 +8,16 @@ import '../../core/models/track.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../data/repositories/repository_providers.dart';
+import '../../player/player_providers.dart';
 import 'collection_screen.dart';
 import 'explore_detail_screen.dart';
 import 'moods_genres_screen.dart';
 
+enum _SearchFilter { all, songs, albums, playlists, artists }
+
+/// BitChord-modeled Explore + Search screen preserving Lumen's neon obsidian theme:
+/// pill search field, segmented search filter tabs, 3 quick explore cards,
+/// numbered trending shelf, and 2-column duotone MoodGenreSleeve cards.
 class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key});
 
@@ -22,25 +28,25 @@ class ExploreScreen extends ConsumerStatefulWidget {
 class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final GlobalKey _moodsKey = GlobalKey();
   Timer? _debounce;
+  _SearchFilter _searchFilter = _SearchFilter.all;
 
   static const _moodGenreItems = <(String, Color)>[
-    ('2010s', Color(0xFF86EFAC)),
-    ('Reggae & caribbean', Color(0xFFFDE047)),
-    ('Energize', Color(0xFFFCD34D)),
+    ('2010s', Color(0xFF34D399)),
+    ('Reggae & caribbean', Color(0xFFFCD34D)),
+    ('Energize', Color(0xFFFF2E93)),
     ('Country & Americana', Color(0xFF3B82F6)),
     ('J-Pop', Color(0xFFE879F9)),
     ('Feel good', Color(0xFF4ADE80)),
     ('Folk & acoustic', Color(0xFF16A34A)),
-    ('Sleep', Color(0xFFA855F7)),
-    ('Family', Color(0xFF38BDF8)),
+    ('Sleep', Color(0xFF8B5CF6)),
+    ('Family', Color(0xFF22D3EE)),
     ('African', Color(0xFF22C55E)),
-    ('Hip-hop', Color(0xFFEA580C)),
+    ('Hip-hop', Color(0xFFF97316)),
     ('Gaming', Color(0xFF94A3B8)),
     ('Jazz', Color(0xFFA5B4FC)),
     ('Blues', Color(0xFF2563EB)),
-    ('Indie & alternative', Color(0xFF9CA3AF)),
+    ('Indie & alternative', Color(0xFFC084FC)),
     ('Malaysian', Color(0xFFEF4444)),
     ('Metal', Color(0xFF64748B)),
     ('Chill', Color(0xFF2DD4BF)),
@@ -74,7 +80,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   void _applyCategory(String category) {
     _controller.text = category;
     ref.read(searchQueryProvider.notifier).state = category;
-    setState(() {});
+    setState(() => _searchFilter = _SearchFilter.all);
   }
 
   @override
@@ -90,14 +96,14 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       onRefresh: () => ref.refresh(exploreFeedProvider.future),
       child: ListView(
         controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 175),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 178),
         children: [
           const Text(
             'Explore',
             style: TextStyle(
-              fontSize: 30,
+              fontSize: 32,
               fontWeight: FontWeight.w800,
-              letterSpacing: -0.6,
+              letterSpacing: -0.7,
               color: Colors.white,
             ),
           ),
@@ -107,7 +113,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
             onChanged: _onQueryChanged,
             onSubmitted: _onQuerySubmitted,
             textInputAction: TextInputAction.search,
-            style: const TextStyle(fontSize: 14, color: Colors.white),
+            style: const TextStyle(fontSize: 14.5, color: Colors.white),
             decoration: InputDecoration(
               hintText: 'Search songs, albums, artists...',
               hintStyle: const TextStyle(color: LumenColors.textSecondary),
@@ -123,35 +129,47 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       onPressed: () {
                         _controller.clear();
                         ref.read(searchQueryProvider.notifier).state = '';
-                        setState(() {});
+                        setState(() => _searchFilter = _SearchFilter.all);
                       },
                     )
                   : null,
               filled: true,
-              fillColor: Colors.white.withValues(alpha: 0.10),
+              fillColor: LumenColors.surfaceElevated.withValues(alpha: 0.78),
               contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: BorderSide(color: LumenColors.glassBorder),
+              ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(16),
                 borderSide: BorderSide.none,
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(16),
                 borderSide: BorderSide(
-                  color: LumenColors.accent.withValues(alpha: 0.7),
+                  color: LumenColors.accent.withValues(alpha: 0.75),
                   width: 1.5,
                 ),
               ),
             ),
           ),
-          const SizedBox(height: 20),
-          if (query.trim().isNotEmpty)
+          if (query.trim().isNotEmpty) ...[
+            const SizedBox(height: 14),
+            PillSegmentedControl<_SearchFilter>(
+              options: _SearchFilter.values,
+              selected: _searchFilter,
+              labelBuilder: (f) => switch (f) {
+                _SearchFilter.all => 'All',
+                _SearchFilter.songs => 'Songs',
+                _SearchFilter.albums => 'Albums',
+                _SearchFilter.playlists => 'Playlists',
+                _SearchFilter.artists => 'Artists',
+              },
+              onChanged: (next) => setState(() => _searchFilter = next),
+            ),
+            const SizedBox(height: 16),
             resultsAsync.when(
-              loading: () => const Padding(
-                padding: EdgeInsets.only(top: 40),
-                child: Center(
-                  child: CircularProgressIndicator(color: LumenColors.accent),
-                ),
-              ),
+              loading: () => _buildSearchSkeleton(),
               error: (_, _) => const Padding(
                 padding: EdgeInsets.only(top: 32),
                 child: Text(
@@ -161,24 +179,46 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 ),
               ),
               data: (results) => _buildResults(results, query),
-            )
-          else ...[
-            // 3 Quick Cards: New releases, Charts, Moods & genres
+            ),
+          ] else ...[
+            const SizedBox(height: 20),
             _buildExploreActionCards(activeFilter),
             const SizedBox(height: 24),
-
-            // Explore Feed (New albums & singles, Charts, Trending)
             exploreAsync.when(
               loading: () => _buildExploreLoading(),
               error: (_, _) => const SizedBox.shrink(),
               data: (sections) => _buildExploreSections(sections),
             ),
-
-            // Moods & genres grid
             _buildBrowseCategories(),
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildSearchSkeleton() {
+    return Column(
+      children: [
+        for (var i = 0; i < 6; i++) ...[
+          const Row(
+            children: [
+              LumenShimmerBox(width: 48, height: 48, borderRadius: 8),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LumenShimmerBox(width: 190, height: 14, borderRadius: 6),
+                    SizedBox(height: 6),
+                    LumenShimmerBox(width: 120, height: 11, borderRadius: 6),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+      ],
     );
   }
 
@@ -188,6 +228,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         Expanded(
           child: _ExploreCard(
             icon: Icons.new_releases_outlined,
+            accentColor: LumenColors.cyan,
             label: 'New releases',
             selected: false,
             onTap: () => Navigator.of(context).push(
@@ -204,6 +245,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         Expanded(
           child: _ExploreCard(
             icon: Icons.trending_up_rounded,
+            accentColor: LumenColors.accent,
             label: 'Charts',
             selected: false,
             onTap: () => Navigator.of(context).push(
@@ -220,6 +262,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         Expanded(
           child: _ExploreCard(
             icon: Icons.sentiment_satisfied_alt_rounded,
+            accentColor: LumenColors.violet,
             label: 'Moods & genres',
             selected: false,
             onTap: () => Navigator.of(context).push(
@@ -243,13 +286,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
           scrollDirection: Axis.horizontal,
           itemCount: 4,
           separatorBuilder: (_, _) => const SizedBox(width: 14),
-          itemBuilder: (_, _) => Container(
-            width: 144,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.06),
-              borderRadius: BorderRadius.circular(16),
-            ),
-          ),
+          itemBuilder: (_, _) =>
+              const LumenShimmerBox(width: 148, height: 148, borderRadius: 12),
         ),
       ),
     );
@@ -297,22 +335,22 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       );
                     },
                     child: SizedBox(
-                      width: 148,
+                      width: 152,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           TrackArtwork(
                             artworkUrl: item.artworkUrl,
-                            size: 148,
-                            borderRadius: 14,
+                            size: 152,
+                            borderRadius: 12,
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 10),
                           Text(
                             item.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w700,
                               color: Colors.white,
                             ),
@@ -341,52 +379,41 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     );
   }
 
+  /// BitChord-style 2-column responsive Mood & Genre duotone sleeve grid.
   Widget _buildBrowseCategories() {
-    final columnCount = (_moodGenreItems.length / 4).ceil();
     return Column(
-      key: _moodsKey,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
           'Moods & genres',
           style: TextStyle(
-            fontSize: 20,
+            fontSize: 19,
             fontWeight: FontWeight.w800,
-            letterSpacing: -0.4,
+            letterSpacing: -0.3,
             color: Colors.white,
           ),
         ),
         const SizedBox(height: 12),
-        SizedBox(
-          height: 224,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: columnCount,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (context, colIdx) {
-              final start = colIdx * 4;
-              final end = (start + 4).clamp(0, _moodGenreItems.length);
-              final items = _moodGenreItems.sublist(start, end);
-              return SizedBox(
-                width: 162,
-                child: Column(
-                  children: [
-                    for (var i = 0; i < items.length; i++)
-                      Padding(
-                        padding: EdgeInsets.only(bottom: i < 3 ? 10 : 0),
-                        child: _MoodGenreTile(
-                          label: items[i].$1,
-                          accentColor: items[i].$2,
-                          onTap: () => _applyCategory(items[i].$1),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            childAspectRatio: 1.78,
           ),
+          itemCount: _moodGenreItems.length,
+          itemBuilder: (context, index) {
+            final item = _moodGenreItems[index];
+            return _MoodGenreSleeve(
+              label: item.$1,
+              accentColor: item.$2,
+              onTap: () => _applyCategory(item.$1),
+            );
+          },
         ),
-        const SizedBox(height: 26),
+        const SizedBox(height: 16),
       ],
     );
   }
@@ -403,61 +430,88 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       );
     }
 
+    final showSongs = _searchFilter == _SearchFilter.all ||
+        _searchFilter == _SearchFilter.songs;
+    final browseItems = <BrowseItem>[
+      if (_searchFilter == _SearchFilter.all ||
+          _searchFilter == _SearchFilter.albums)
+        ...results.albums,
+      if (_searchFilter == _SearchFilter.all ||
+          _searchFilter == _SearchFilter.artists)
+        ...results.artists,
+      if (_searchFilter == _SearchFilter.all ||
+          _searchFilter == _SearchFilter.playlists)
+        ...results.playlists,
+    ];
+
+    if ((!showSongs || results.songs.isEmpty) && browseItems.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 40),
+        child: Text(
+          'No matches in this filter category.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: LumenColors.textSecondary),
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (results.songs.isNotEmpty) ...[
+        if (showSongs && results.songs.isNotEmpty) ...[
           const Text(
-            'TOP SONGS',
+            'SONGS',
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
+              letterSpacing: 1.1,
               color: LumenColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 10),
-          for (var i = 0; i < results.songs.length; i++)
-            _SearchSongTile(
+          const SizedBox(height: 8),
+          for (var i = 0; i < results.songs.length; i++) ...[
+            _SearchSongRow(
               track: results.songs[i],
               onTap: () => ref
                   .read(playbackControllerProvider)
                   .playQueue(results.songs, initialIndex: i),
             ),
+            if (i < results.songs.length - 1)
+              Divider(
+                height: 1,
+                indent: 62,
+                color: Colors.white.withValues(alpha: 0.06),
+              ),
+          ],
         ],
-        if (results.albums.isNotEmpty ||
-            results.artists.isNotEmpty ||
-            results.playlists.isNotEmpty) ...[
-          const SizedBox(height: 16),
+        if (browseItems.isNotEmpty) ...[
+          if (showSongs && results.songs.isNotEmpty) const SizedBox(height: 22),
           const Text(
-            'ALBUMS, ARTISTS & PLAYLISTS',
+            'COLLECTIONS & ARTISTS',
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
+              letterSpacing: 1.1,
               color: LumenColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 10),
-          for (final item in [
-            ...results.albums,
-            ...results.artists,
-            ...results.playlists,
-          ])
+          const SizedBox(height: 8),
+          for (final item in browseItems)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               leading: TrackArtwork(
                 artworkUrl: item.artworkUrl,
-                size: 48,
-                borderRadius: item.type == BrowseItemType.artist ? 24 : 12,
+                size: 50,
+                borderRadius: item.type == BrowseItemType.artist ? 25 : 10,
               ),
               title: Text(
                 item.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 14,
+                  fontSize: 14.5,
                   fontWeight: FontWeight.w600,
+                  color: Colors.white,
                 ),
               ),
               subtitle: Text(
@@ -465,9 +519,13 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   color: LumenColors.textSecondary,
                 ),
+              ),
+              trailing: const Icon(
+                Icons.chevron_right_rounded,
+                color: LumenColors.textMuted,
               ),
               onTap: () {
                 Navigator.of(context).push(
@@ -483,8 +541,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   }
 }
 
-class _MoodGenreTile extends StatelessWidget {
-  const _MoodGenreTile({
+/// BitChord-inspired Mood & Genre sleeve card (`ExploreScreen.kt`: left accent stripe + tinted obsidian card body).
+class _MoodGenreSleeve extends StatelessWidget {
+  const _MoodGenreSleeve({
     required this.label,
     required this.accentColor,
     required this.onTap,
@@ -496,41 +555,57 @@ class _MoodGenreTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mutedBase = Color.lerp(accentColor, LumenColors.obsidian, 0.72)!;
+    final softRight = Color.lerp(accentColor, LumenColors.surface, 0.84)!;
     return GestureDetector(
       onTap: onTap,
-      child: Container(
-        height: 48,
-        decoration: BoxDecoration(
-          color: LumenColors.surfaceElevated.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Row(
-          children: [
-            Container(width: 5, height: double.infinity, color: accentColor),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                  height: 1.15,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 22,
+                height: double.infinity,
+                color: Color.lerp(accentColor, Colors.black, 0.12),
+              ),
+              Expanded(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [mutedBase, softRight],
+                    ),
+                  ),
+                  alignment: Alignment.topLeft,
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      height: 1.2,
+                    ),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// 4-row horizontal paged numbered list matching YouTube Music's Trending section.
 class _TrendingNumberedShelf extends ConsumerWidget {
   const _TrendingNumberedShelf({required this.tracks});
   final List<Track> tracks;
@@ -538,8 +613,11 @@ class _TrendingNumberedShelf extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final pageCount = (tracks.length / 4).ceil();
+    final currentId = ref.watch(currentTrackProvider).valueOrNull?.id;
+    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+
     return SizedBox(
-      height: 268,
+      height: 256,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: pageCount,
@@ -550,13 +628,15 @@ class _TrendingNumberedShelf extends ConsumerWidget {
           final columnTracks = tracks.sublist(start, end);
 
           return SizedBox(
-            width: MediaQuery.of(context).size.width - 72,
+            width: MediaQuery.of(context).size.width - 64,
             child: Column(
               children: [
                 for (var i = 0; i < columnTracks.length; i++)
                   _TrendingRow(
                     rank: start + i + 1,
                     track: columnTracks[i],
+                    isCurrent: columnTracks[i].id == currentId,
+                    isPlaying: columnTracks[i].id == currentId && isPlaying,
                     onTap: () => ref
                         .read(playbackControllerProvider)
                         .playQueue(tracks, initialIndex: start + i),
@@ -570,45 +650,59 @@ class _TrendingNumberedShelf extends ConsumerWidget {
   }
 }
 
-class _TrendingRow extends StatelessWidget {
+class _TrendingRow extends ConsumerWidget {
   const _TrendingRow({
     required this.rank,
     required this.track,
+    required this.isCurrent,
+    required this.isPlaying,
     required this.onTap,
   });
 
   final int rank;
   final Track track;
+  final bool isCurrent;
+  final bool isPlaying;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return InkWell(
       onTap: onTap,
+      onLongPress: () => TrackActionSheet.show(context, ref, track),
       borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Row(
           children: [
-            TrackArtwork(
-              artworkUrl: track.artworkUrl,
-              size: 48,
-              borderRadius: 6,
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                TrackArtwork(
+                  artworkUrl: track.artworkUrl,
+                  size: 48,
+                  borderRadius: 7,
+                ),
+                if (isCurrent && isPlaying)
+                  const PlayingEqualizerBars(size: 20),
+              ],
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             SizedBox(
-              width: 22,
+              width: 24,
               child: Text(
                 '$rank',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: LumenColors.textSecondary,
+                  fontWeight: FontWeight.w800,
+                  color: isCurrent
+                      ? LumenColors.accent
+                      : LumenColors.textSecondary,
                 ),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -617,24 +711,33 @@ class _TrendingRow extends StatelessWidget {
                     track.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
+                    style: TextStyle(
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w600,
-                      color: Colors.white,
+                      color: isCurrent ? LumenColors.cyan : Colors.white,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 1),
                   Text(
                     '${track.artist}${track.album.isNotEmpty ? ' • ${track.album}' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 12.5,
                       color: LumenColors.textSecondary,
                     ),
                   ),
                 ],
               ),
+            ),
+            IconButton(
+              icon: const Icon(
+                Icons.more_vert_rounded,
+                size: 18,
+                color: LumenColors.textSecondary,
+              ),
+              onPressed: () => TrackActionSheet.show(context, ref, track),
+              visualDensity: VisualDensity.compact,
             ),
           ],
         ),
@@ -646,12 +749,14 @@ class _TrendingRow extends StatelessWidget {
 class _ExploreCard extends StatelessWidget {
   const _ExploreCard({
     required this.icon,
+    required this.accentColor,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
   final IconData icon;
+  final Color accentColor;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -660,30 +765,25 @@ class _ExploreCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+      child: Container(
         height: 92,
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: selected
-              ? LumenColors.accent.withValues(alpha: 0.22)
+              ? accentColor.withValues(alpha: 0.20)
               : LumenColors.surfaceElevated.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: selected
-                ? LumenColors.accent
-                : Colors.white.withValues(alpha: 0.08),
+                ? accentColor
+                : Colors.white.withValues(alpha: 0.09),
           ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Icon(
-              icon,
-              size: 22,
-              color: selected ? LumenColors.accent : Colors.white,
-            ),
+            Icon(icon, size: 22, color: accentColor),
             Text(
               label,
               maxLines: 2,
@@ -702,65 +802,76 @@ class _ExploreCard extends StatelessWidget {
   }
 }
 
-class _SearchSongTile extends ConsumerWidget {
-  const _SearchSongTile({required this.track, required this.onTap});
+class _SearchSongRow extends ConsumerWidget {
+  const _SearchSongRow({required this.track, required this.onTap});
 
   final Track track;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        leading: TrackArtwork(
-          artworkUrl: track.artworkUrl,
-          size: 48,
-          borderRadius: 12,
+    final currentId = ref.watch(currentTrackProvider).valueOrNull?.id;
+    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+    final isCurrent = currentId == track.id;
+
+    return InkWell(
+      onTap: onTap,
+      onLongPress: () => TrackActionSheet.show(context, ref, track),
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        child: Row(
+          children: [
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                TrackArtwork(
+                  artworkUrl: track.artworkUrl,
+                  size: 50,
+                  borderRadius: 8,
+                ),
+                if (isCurrent && isPlaying)
+                  const PlayingEqualizerBars(size: 20),
+              ],
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: isCurrent ? LumenColors.cyan : Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${track.artist}${track.album.isNotEmpty ? ' • ${track.album}' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: LumenColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: const Icon(
+                Icons.more_vert_rounded,
+                size: 20,
+                color: LumenColors.textSecondary,
+              ),
+              onPressed: () => TrackActionSheet.show(context, ref, track),
+            ),
+          ],
         ),
-        title: Text(
-          track.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: Colors.white,
-          ),
-        ),
-        subtitle: Text(
-          '${track.artist}${track.album.isNotEmpty ? ' • ${track.album}' : ''}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 12,
-            color: LumenColors.textSecondary,
-          ),
-        ),
-        trailing: IconButton(
-          icon: const Icon(
-            Icons.download_for_offline_outlined,
-            color: Colors.white70,
-          ),
-          onPressed: () async {
-            showLumenToast(context, 'Downloading ${track.title}...');
-            final resolved = await ref
-                .read(musicRepositoryProvider)
-                .resolvePlayableTrack(track);
-            if (resolved != null) {
-              await ref.read(libraryRepositoryProvider).downloadTrack(resolved);
-              if (context.mounted) {
-                showLumenToast(context, 'Saved for offline playback');
-              }
-            }
-          },
-        ),
-        onTap: onTap,
       ),
     );
   }
