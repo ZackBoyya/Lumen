@@ -1,9 +1,6 @@
-<<<<<<< HEAD
-import java.util.Base64
-=======
 import java.io.FileInputStream
+import java.util.Base64
 import java.util.Properties
->>>>>>> 5adcaabbd3f224978b961c008506cc3d2e701cc5
 
 plugins {
     id("com.android.application")
