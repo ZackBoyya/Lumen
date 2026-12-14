@@ -104,16 +104,25 @@ jobs:
         run: |
           set +x
           mkdir -p "${RUNNER_TEMP}/signing"
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_STORE_PASSWORD" && -n "$ANDROID_KEY_PASSWORD" ]]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/signing/lumen-release.jks"
-            KEY_ALIAS="${ANDROID_KEY_ALIAS:-lumen}"
+          CLEAN_B64=$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]')
+          CLEAN_STORE_PW=$(printf '%s' "$ANDROID_STORE_PASSWORD" | tr -d '\r\n' | sed -E 's/^storePassword=//')
+          CLEAN_KEY_PW=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n' | sed -E 's/^keyPassword=//')
+          CLEAN_ALIAS=$(printf '%s' "${ANDROID_KEY_ALIAS:-lumen}" | tr -d '\r\n' | sed -E 's/^keyAlias=//')
+          CLEAN_ALIAS="${CLEAN_ALIAS:-lumen}"
+
+          if [[ -n "$CLEAN_B64" && -n "$CLEAN_STORE_PW" && -n "$CLEAN_KEY_PW" ]]; then
+            printf '%s' "$CLEAN_B64" | base64 --decode > "${RUNNER_TEMP}/signing/lumen-release.jks"
+            if ! keytool -list -keystore "${RUNNER_TEMP}/signing/lumen-release.jks" -storepass "$CLEAN_STORE_PW" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Keystore validation failed! Check GitHub Secrets: ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, and ANDROID_KEY_ALIAS."
+              exit 1
+            fi
             {
-              printf 'storePassword=%s\n' "$ANDROID_STORE_PASSWORD"
-              printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
-              printf 'keyAlias=%s\n' "$KEY_ALIAS"
+              printf 'storePassword=%s\n' "$CLEAN_STORE_PW"
+              printf 'keyPassword=%s\n' "$CLEAN_KEY_PW"
+              printf 'keyAlias=%s\n' "$CLEAN_ALIAS"
               printf 'storeFile=lumen-release.jks\n'
             } > "${RUNNER_TEMP}/signing/key.properties"
-            echo "Prepared BuildKit signing secrets."
+            echo "Validated and prepared BuildKit signing secrets."
           else
             touch "${RUNNER_TEMP}/signing/lumen-release.jks" "${RUNNER_TEMP}/signing/key.properties"
             echo "::warning::Signing secrets not set; release APK will fall back to debug signing."
@@ -123,6 +132,7 @@ jobs:
         run: |
           mkdir -p dist
           docker buildx build \
+            --progress=plain \
             --target export \
             --output "type=local,dest=dist" \
             --cache-from "type=gha" \

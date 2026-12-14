@@ -71,6 +71,7 @@ RUN --mount=type=secret,id=key_properties,required=false \
     else \
       echo "No signing secrets provided; falling back to debug signing."; \
     fi; \
+    printf 'flutter.sdk=%s\nsdk.dir=%s\n' "${FLUTTER_HOME}" "${ANDROID_HOME}" > android/local.properties; \
     APK_PREFIX="Lumen"; \
     if [[ "${APP_ENV,,}" == "uat" ]]; then \
       APK_PREFIX="Lumen-UAT"; \
