@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     FLUTTER_HOME=/opt/flutter \
     ANDROID_HOME=/opt/android-sdk \
     ANDROID_SDK_ROOT=/opt/android-sdk \
-    JAVA_HOME=/opt/java-17 \
+    JAVA_HOME=/opt/java-21 \
     GRADLE_USER_HOME=/opt/gradle-cache
 
 ENV PATH="${FLUTTER_HOME}/bin:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${JAVA_HOME}/bin:${PATH}"
@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
     libglu1-mesa \
-    openjdk-17-jdk-headless \
+    openjdk-21-jdk-headless \
     unzip \
     xz-utils \
     zip \
@@ -30,7 +30,7 @@ RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
     && mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" \
     && rm -f /tmp/cmdline-tools.zip \
     && yes | sdkmanager --licenses >/dev/null \
-    && sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+    && sdkmanager "platform-tools" "platforms;android-36" "platforms;android-35" "platforms;android-34" "build-tools;36.0.0" "cmake;3.22.1"
 
 # Install pinned Flutter SDK
 ARG FLUTTER_VERSION=3.50.1
