@@ -86,17 +86,32 @@ class WebViewJsBridge implements BotGuardBridge {
   String? _cachedUserAgent;
   Future<void>? _botGuardInitLock;
   DateTime? _minterExpiresAt;
+  DateTime? _minterBlockedUntil;
   String? _cachedSessionId;
   String? _cachedSessionPoToken;
   Future<void>? _ejsLoadLock;
   bool _ejsLoaded = false;
   Timer? _warmupTimer;
 
+  bool get isBotGuardBlocked =>
+      _minterBlockedUntil != null &&
+      DateTime.now().isBefore(_minterBlockedUntil!);
+
+  bool get isBotGuardReady =>
+      isSupported &&
+      _pageLoaded &&
+      !isBotGuardBlocked &&
+      _minterExpiresAt != null &&
+      DateTime.now().isBefore(_minterExpiresAt!) &&
+      _botGuardInitLock == null;
+
   Map<String, dynamic>? _zemerConfigs;
   DateTime? _zemerConfigsFetchedAt;
-  final Map<String, String> _playerJsCache = {};
   String? _loadedZemerHash;
   Future<bool>? _zemerLoadLock;
+  bool _preferBundledEjs = false;
+
+  bool get isCipherReady => _loadedZemerHash != null;
 
   bool get isSupported =>
       !_disposed && WebViewPlatform.instance != null;
@@ -180,7 +195,7 @@ class WebViewJsBridge implements BotGuardBridge {
         _pageReady = Completer<void>();
         await ctrl.loadRequest(_originUri);
       }
-      await _pageReady.future.timeout(const Duration(seconds: 12));
+      await _pageReady.future.timeout(const Duration(seconds: 6));
     }
     return ctrl;
   }
@@ -248,6 +263,9 @@ class WebViewJsBridge implements BotGuardBridge {
   }
 
   Future<void> _ensureBotGuardMinter() async {
+    if (isBotGuardBlocked) {
+      throw StateError('BotGuard minter in cooldown');
+    }
     final now = DateTime.now();
     if (_minterExpiresAt != null && now.isBefore(_minterExpiresAt!)) {
       return;
@@ -362,17 +380,28 @@ window.__lumenMintPo = async (binding) => {
   return u8ToBase64Url(bytes);
 };
 return { ttlSecs };
-''');
+''', timeout: const Duration(seconds: 8));
 
       final ttlSecs = (res is Map ? res['ttlSecs'] as num? : null)?.toInt() ?? 21600;
       final refreshAfter = (ttlSecs - 600).clamp(300, 39600);
       _minterExpiresAt = DateTime.now().add(Duration(seconds: refreshAfter));
+      _minterBlockedUntil = null;
       debugPrint('WebViewJsBridge: BotGuard minter ready (ttl=${ttlSecs}s)');
     }();
 
     _botGuardInitLock = future;
     try {
       await future;
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('Trusted Type') ||
+          msg.contains('TrustedScript') ||
+          msg.contains('EvalError')) {
+        _minterBlockedUntil = DateTime.now().add(const Duration(minutes: 15));
+      } else {
+        _minterBlockedUntil = DateTime.now().add(const Duration(minutes: 2));
+      }
+      rethrow;
     } finally {
       _botGuardInitLock = null;
     }
@@ -397,18 +426,21 @@ return { ttlSecs };
 
   void _scheduleWarmUp() {
     _warmupTimer?.cancel();
-    _warmupTimer = Timer(const Duration(seconds: 2), () {
+    _warmupTimer = Timer(const Duration(milliseconds: 250), () {
       if (_disposed) return;
       unawaited(warmUp());
     });
   }
 
-  /// Warms BotGuard minter and V8 User-Agent off the hot playback path.
+  /// Warms BotGuard minter, User-Agent, and player cipher table off the hot playback path.
   Future<void> warmUp() async {
-    if (!isSupported) return;
+    if (!isSupported || isBotGuardBlocked) return;
     try {
-      await getUserAgent();
-      await _ensureBotGuardMinter();
+      await Future.wait([
+        getUserAgent(),
+        _getZemerConfigForHash(''),
+        _ensureBotGuardMinter(),
+      ]);
     } catch (e) {
       debugPrint('WebViewJsBridge warmUp skipped: $e');
     }
@@ -416,19 +448,25 @@ return { ttlSecs };
 
   @override
   Future<String?> mintPoToken(String videoId) async {
-    if (!isSupported) return null;
+    if (!isSupported || isBotGuardBlocked) return null;
     try {
       await _ensureBotGuardMinter();
       final bindingJson = jsonEncode(videoId);
-      final token = await _evalAsync('''
+      final token = await _evalAsync(
+        '''
 if (typeof window.__lumenMintPo !== 'function') {
   throw new Error('Minter missing');
 }
 return await window.__lumenMintPo($bindingJson);
-''');
+''',
+        timeout: const Duration(seconds: 6),
+      );
       return token is String && token.isNotEmpty ? token : null;
     } catch (e) {
-      debugPrint('WebViewJsBridge mintPoToken failed ($e); resetting minter...');
+      debugPrint('WebViewJsBridge mintPoToken failed ($e)');
+      if (isBotGuardBlocked || e.toString().contains('Trusted Type')) {
+        return null;
+      }
       _minterExpiresAt = null;
       _cachedSessionId = null;
       _cachedSessionPoToken = null;
@@ -437,6 +475,7 @@ return await window.__lumenMintPo($bindingJson);
         final bindingJson = jsonEncode(videoId);
         final retry = await _evalAsync(
           'return await window.__lumenMintPo($bindingJson);',
+          timeout: const Duration(seconds: 6),
         );
         return retry is String && retry.isNotEmpty ? retry : null;
       } catch (e2) {
@@ -447,25 +486,34 @@ return await window.__lumenMintPo($bindingJson);
   }
 
   Future<String> _fetchEjsModules() async {
-    try {
-      final responses = await Future.wait([
-        http.get(Uri.parse(_ejsLib09Url)).timeout(const Duration(seconds: 8)),
-        http.get(Uri.parse(_ejsCore09Url)).timeout(const Duration(seconds: 8)),
-      ]);
-      if (responses[0].statusCode == 200 && responses[1].statusCode == 200) {
-        final libSha = sha256.convert(responses[0].bodyBytes).toString();
-        final coreSha = sha256.convert(responses[1].bodyBytes).toString();
-        if (libSha == _ejsLib09Sha256 && coreSha == _ejsCore09Sha256) {
-          return '''
+    if (!_preferBundledEjs) {
+      try {
+        final responses = await Future.wait([
+          http.get(Uri.parse(_ejsLib09Url)).timeout(const Duration(seconds: 6)),
+          http.get(Uri.parse(_ejsCore09Url)).timeout(const Duration(seconds: 6)),
+        ]);
+        if (responses[0].statusCode == 200 && responses[1].statusCode == 200) {
+          final libSha = sha256.convert(responses[0].bodyBytes).toString();
+          final coreSha = sha256.convert(responses[1].bodyBytes).toString();
+          if (libSha == _ejsLib09Sha256 && coreSha == _ejsCore09Sha256) {
+            return '''
 ${responses[0].body}
 Object.assign(globalThis, lib);
+const __lumenRequire = (id) => {
+  if (id === 'meriyah') return globalThis.meriyah || (typeof lib !== 'undefined' && lib.meriyah);
+  if (id === 'astring') return globalThis.astring || (typeof lib !== 'undefined' && lib.astring);
+  throw new Error('Unsupported module: ' + id);
+};
+if (typeof globalThis.require !== 'function') globalThis.require = __lumenRequire;
+var require = __lumenRequire;
 ${responses[1].body}
 ''';
+          }
+          debugPrint('WebViewJsBridge EJS 0.9.0 SHA-256 mismatch; using bundled EJS');
         }
-        debugPrint('WebViewJsBridge EJS 0.9.0 SHA-256 mismatch; using bundled EJS');
+      } catch (e) {
+        debugPrint('WebViewJsBridge EJS 0.9.0 fetch skipped ($e); using bundled EJS');
       }
-    } catch (e) {
-      debugPrint('WebViewJsBridge EJS 0.9.0 fetch skipped ($e); using bundled EJS');
     }
     return EJSBuilder.getJSModules();
   }
@@ -562,10 +610,16 @@ if (!window.__lumenEjsWorker) {
     else entry.reject(new Error(error || 'EJS worker error'));
   };
   worker.onerror = (ev) => {
+    const errMsg = ev && ev.message ? ev.message : 'EJS worker crashed';
     for (const entry of inflight.values()) {
-      entry.reject(new Error(ev.message || 'EJS worker crashed'));
+      entry.reject(new Error(errMsg));
     }
     inflight.clear();
+    try { worker.terminate(); } catch (_) {}
+    if (window.__lumenEjsWorker === worker) {
+      window.__lumenEjsWorker = null;
+      window.__lumenSolveInWorker = null;
+    }
   };
   window.__lumenEjsWorker = worker;
   window.__lumenSolveInWorker = (payload) => new Promise((resolve, reject) => {
@@ -630,7 +684,7 @@ return Boolean(window.__lumenSolveInWorker);
       try {
         final resp = await http
             .get(Uri.parse(_zemerConfigsUrl))
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 4));
         if (resp.statusCode == 200) {
           final decoded = jsonDecode(resp.body);
           if (decoded is Map<String, dynamic> && decoded['players'] is Map) {
@@ -661,6 +715,14 @@ return Boolean(window.__lumenSolveInWorker);
     return sts is num ? sts.toInt() : int.tryParse(sts?.toString() ?? '');
   }
 
+  /// Pre-warms ZemerCipher iframe for [playerUrl] off the hot playback path.
+  Future<void> warmPlayerCipher(String playerUrl) async {
+    if (!isSupported) return;
+    try {
+      await _ensureZemerCipherLoaded(playerUrl);
+    } catch (_) {}
+  }
+
   Future<bool> _ensureZemerCipherLoaded(String playerUrl) async {
     final hash = _extractHash(playerUrl);
     if (hash == null) return false;
@@ -683,17 +745,9 @@ return Boolean(window.__lumenSolveInWorker);
         return false;
       }
 
-      var playerJs = _playerJsCache[hash];
-      if (playerJs == null || playerJs.isEmpty) {
-        final iasUri = Uri.tryParse(_canonicalIasUrl(playerUrl));
-        if (!_isValidPlayerUri(iasUri)) return false;
-        final resp = await http
-            .get(iasUri!)
-            .timeout(const Duration(seconds: 10));
-        if (resp.statusCode != 200 || resp.body.isEmpty) return false;
-        playerJs = resp.body;
-        _playerJsCache[hash] = playerJs;
-      }
+      final canonicalUrl = _canonicalIasUrl(playerUrl);
+      final iasUri = Uri.tryParse(canonicalUrl);
+      if (!_isValidPlayerUri(iasUri)) return false;
 
       final sigExpr = sigExprRaw.replaceAll('INPUT', 'sig');
       final exportCode =
@@ -701,15 +755,21 @@ return Boolean(window.__lumenSolveInWorker);
           'window._lumenN = function(n){ try { var u=new g.$nClassRaw("https://x.googlevideo.com/videoplayback?n="+n,true); '
           'var t=u.get("n"); return (t&&t!==n)?t:n; } catch(e) { return n; } }; ';
 
-      final modified = playerJs.replaceFirst(
-        '})(_yt_player);',
-        '$exportCode })(_yt_player);',
-      );
-      if (modified == playerJs) return false;
+      final iasUrlJson = jsonEncode(canonicalUrl);
+      final exportCodeJson = jsonEncode(exportCode);
 
-      final modifiedJson = jsonEncode(modified);
+      // Fetch player_ias directly inside the same-origin WebView so Chromium uses
+      // Brotli compression (~450 KB vs 2.3 MB), native HTTP disk caching, and
+      // avoids serializing a 2.3 MB JS string over the Flutter PlatformChannel.
       final ok = await _evalAsync(
         '''
+const resp = await fetch($iasUrlJson);
+if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading player_ias');
+const playerJs = await resp.text();
+const tail = '})(_yt_player);';
+const idx = playerJs.indexOf(tail);
+if (idx === -1) throw new Error('Player IIFE tail not found');
+const modified = playerJs.slice(0, idx) + $exportCodeJson + playerJs.slice(idx);
 let frame = document.getElementById('__lumenCipherFrame');
 if (frame) frame.remove();
 frame = document.createElement('iframe');
@@ -718,7 +778,7 @@ frame.style.display = 'none';
 (document.body || document.documentElement).appendChild(frame);
 const iw = frame.contentWindow;
 if (!iw) throw new Error('Cipher iframe missing contentWindow');
-iw.eval($modifiedJson);
+iw.eval(modified);
 return typeof iw._lumenSig === 'function' && typeof iw._lumenN === 'function';
 ''',
         timeout: const Duration(seconds: 15),
@@ -796,14 +856,17 @@ return {
     if (!_isValidPlayerUri(Uri.tryParse(canonicalPlayerUrl))) {
       return (sig: null, n: null);
     }
-    await _ensureEjsLoaded();
 
-    final playerUrlJson = jsonEncode(canonicalPlayerUrl);
-    final sigJson = jsonEncode(encryptedSig);
-    final nJson = jsonEncode(nParam);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await _ensureEjsLoaded();
 
-    final res = await _evalAsync(
-      '''
+        final playerUrlJson = jsonEncode(canonicalPlayerUrl);
+        final sigJson = jsonEncode(encryptedSig);
+        final nJson = jsonEncode(nParam);
+
+        final res = await _evalAsync(
+          '''
 if (typeof window.__lumenSolveInWorker !== 'function') {
   throw new Error('EJS worker unavailable');
 }
@@ -813,14 +876,25 @@ return await window.__lumenSolveInWorker({
   nChallenge: $nJson
 });
 ''',
-      timeout: const Duration(seconds: 24),
-    );
+          timeout: const Duration(seconds: 12),
+        );
 
-    if (res is Map) {
-      return (
-        sig: res['sig'] as String?,
-        n: res['n'] as String?,
-      );
+        if (res is Map) {
+          return (
+            sig: res['sig'] as String?,
+            n: res['n'] as String?,
+          );
+        }
+        return (sig: null, n: null);
+      } catch (e) {
+        debugPrint('WebViewJsBridge EJS solve attempt ${attempt + 1} failed: $e');
+        _ejsLoaded = false;
+        if (attempt == 0 && !_preferBundledEjs) {
+          _preferBundledEjs = true;
+          continue;
+        }
+        rethrow;
+      }
     }
     return (sig: null, n: null);
   }

@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import 'package:lumen/core/models/track.dart';
 import 'package:lumen/data/innertube/stream_resolver.dart';
 import 'package:lumen/data/innertube/webview_js_bridge.dart';
@@ -260,5 +261,229 @@ void main() {
     expect(resolved, isNotNull);
     expect(seenClients, equals(['WEB_REMIX', 'ANDROID_VR']));
     expect(resolved!.streamSource, contains('ANDROID_VR'));
+  });
+
+  test('StreamResolver respects maxBitrateKbps ceiling for Balanced/Data Saver quality',
+      () async {
+    const videoId = 'saver_bitrate_1';
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final url = options.uri.toString();
+          if (url.startsWith('https://www.youtube.com/watch')) {
+            handler.resolve(
+              Response<String>(
+                requestOptions: options,
+                statusCode: 200,
+                data:
+                    '{"STS":20788,"visitorData":"CgtfUXh2","jsUrl":"\\/s\\/player\\/05692067\\/player_es6.vflset\\/en_US\\/base.js"}',
+              ),
+            );
+            return;
+          }
+          if (url.contains('/youtubei/v1/player')) {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'playabilityStatus': {'status': 'OK'},
+                  'streamingData': {
+                    'adaptiveFormats': [
+                      {
+                        'itag': 251,
+                        'mimeType': 'audio/webm; codecs="opus"',
+                        'bitrate': 160000,
+                        'contentLength': '3200000',
+                        'url':
+                            'https://rr1.googlevideo.com/videoplayback?itag=251&tier=high',
+                      },
+                      {
+                        'itag': 249,
+                        'mimeType': 'audio/webm; codecs="opus"',
+                        'bitrate': 64000,
+                        'contentLength': '1280000',
+                        'url':
+                            'https://rr1.googlevideo.com/videoplayback?itag=249&tier=saver',
+                      },
+                    ],
+                  },
+                },
+              ),
+            );
+            return;
+          }
+          handler.reject(DioException(requestOptions: options));
+        },
+      ),
+    );
+
+    String? probedUrl;
+    final resolver = StreamResolver(
+      bridge: _FakeBotGuardBridge(),
+      dio: dio,
+      httpClientFactory: () => MockClient.streaming((request, bodyStream) async {
+        probedUrl = request.url.toString();
+        return http.StreamedResponse(
+          Stream.value(Uint8List(16 * 1024)),
+          206,
+          contentLength: 16 * 1024,
+          headers: const {'content-type': 'audio/webm'},
+        );
+      }),
+    );
+    addTearDown(resolver.dispose);
+
+    const track = Track(
+      id: videoId,
+      title: 'Bitrate Test',
+      artist: 'Artist',
+    );
+
+    final saverResolved = await resolver.resolveTrackStream(
+      track,
+      maxBitrateKbps: 76,
+      forceRefresh: true,
+    );
+    expect(saverResolved, isNotNull);
+    expect(probedUrl, contains('tier=saver'));
+    expect(saverResolved!.bitrateKbps, lessThanOrEqualTo(76));
+  });
+
+  test(
+      'StreamResolver bypasses cold WebViewJsBridge BotGuard and resolves fast via ANDROID_VR',
+      () async {
+    const videoId = 'coldWebViewSkip1';
+    final seenClients = <String>[];
+    var watchFetched = false;
+
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final url = options.uri.toString();
+          if (url.startsWith('https://www.youtube.com/watch')) {
+            watchFetched = true;
+            handler.reject(DioException(requestOptions: options));
+            return;
+          }
+          if (url.contains('/youtubei/v1/player')) {
+            final body = Map<String, dynamic>.from(options.data as Map);
+            final client =
+                Map<String, dynamic>.from(body['context']['client'] as Map);
+            final clientName = client['clientName'] as String;
+            seenClients.add(clientName);
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'playabilityStatus': {'status': 'OK'},
+                  'streamingData': {
+                    'adaptiveFormats': [
+                      {
+                        'itag': 251,
+                        'mimeType': 'audio/webm; codecs="opus"',
+                        'bitrate': 140000,
+                        'contentLength': '2500000',
+                        'url':
+                            'https://rr1.googlevideo.com/videoplayback?itag=251&c=$clientName',
+                      },
+                    ],
+                  },
+                },
+              ),
+            );
+            return;
+          }
+          handler.reject(DioException(requestOptions: options));
+        },
+      ),
+    );
+
+    // Cold WebViewJsBridge (no WebViewPlatform mounted in unit tests -> isBotGuardReady == false).
+    final bridge = WebViewJsBridge();
+    final resolver = StreamResolver(
+      bridge: bridge,
+      dio: dio,
+      httpClientFactory: () => MockClient.streaming((request, bodyStream) async {
+        return http.StreamedResponse(
+          Stream.value(Uint8List(16 * 1024)),
+          206,
+          contentLength: 16 * 1024,
+          headers: const {'content-type': 'audio/webm'},
+        );
+      }),
+    );
+    addTearDown(() {
+      bridge.dispose();
+      resolver.dispose();
+    });
+
+    const track = Track(
+      id: videoId,
+      title: 'Cold Start Track',
+      artist: 'Artist',
+    );
+
+    final resolved = await resolver.resolveTrackStream(track);
+    expect(resolved, isNotNull);
+    expect(watchFetched, isFalse);
+    expect(seenClients, equals(['ANDROID_VR']));
+  });
+
+  test(
+      'StreamResolver does not misclassify bot-check LOGIN_REQUIRED as age-restricted',
+      () async {
+    const videoId = 'botCheckTrack1';
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.uri.toString().contains('/youtubei/v1/player')) {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'playabilityStatus': {
+                    'status': 'LOGIN_REQUIRED',
+                    'reason': "Sign in to confirm you're not a bot",
+                  },
+                },
+              ),
+            );
+            return;
+          }
+          handler.reject(DioException(requestOptions: options));
+        },
+      ),
+    );
+
+    final resolver = StreamResolver(
+      yt: YoutubeExplode(
+        httpClient: YoutubeHttpClient(
+          MockClient((_) async => http.Response('', 500)),
+        ),
+      ),
+      dio: dio,
+      httpClientFactory: () => MockClient.streaming((_, __) async {
+        return http.StreamedResponse(const Stream.empty(), 403);
+      }),
+    );
+    addTearDown(resolver.dispose);
+
+    const track = Track(
+      id: videoId,
+      title: 'Normal Song',
+      artist: 'Artist',
+    );
+
+    final resolved = await resolver.resolveTrackStream(track);
+    expect(resolved, isNull);
+    expect(resolver.lastIsPermanentError, isFalse);
+    expect(resolver.lastWasRateLimited, isTrue);
+    expect(resolver.lastError, isNot(contains('age-restricted')));
   });
 }

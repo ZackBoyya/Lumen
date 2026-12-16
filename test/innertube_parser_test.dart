@@ -325,4 +325,92 @@ void main() {
       equals('OLAK5uy_mockAlbumList'),
     );
   });
+
+  test('InnerTubeParsers extracts continuation token and parses home continuation shelves',
+      () {
+    final mockInitial = <String, dynamic>{
+      'contents': {
+        'singleColumnBrowseResultsRenderer': {
+          'tabs': [
+            {
+              'tabRenderer': {
+                'content': {
+                  'sectionListRenderer': {
+                    'contents': const [],
+                    'continuations': [
+                      {
+                        'nextContinuationData': {
+                          'continuation': '4qmFsgK_next_page_token',
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    };
+
+    expect(
+      InnerTubeParsers.extractHomeContinuationToken(mockInitial),
+      equals('4qmFsgK_next_page_token'),
+    );
+
+    final mockContinuation = <String, dynamic>{
+      'continuationContents': {
+        'sectionListContinuation': {
+          'contents': [
+            {
+              'musicImmersiveCarouselShelfRenderer': {
+                'header': {
+                  'musicCarouselShelfBasicHeaderRenderer': {
+                    'title': {
+                      'runs': [
+                        {'text': 'Trending songs'}
+                      ]
+                    }
+                  }
+                },
+                'contents': [
+                  {
+                    'musicResponsiveListItemRenderer': {
+                      'playlistItemData': {'videoId': 'trend01'},
+                      'flexColumns': [
+                        {
+                          'musicResponsiveListItemFlexColumnRenderer': {
+                            'text': {
+                              'runs': [
+                                {'text': 'Starboy'}
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          'musicResponsiveListItemFlexColumnRenderer': {
+                            'text': {
+                              'runs': [
+                                {'text': 'The Weeknd'}
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    };
+
+    final contSections =
+        InnerTubeParsers.parseHomeContinuation(mockContinuation);
+    expect(contSections, hasLength(1));
+    expect(contSections.first.title, equals('Trending songs'));
+    expect(contSections.first.tracks.first.id, equals('trend01'));
+  });
 }

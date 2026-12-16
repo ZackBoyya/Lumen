@@ -16,8 +16,28 @@ class DioClient {
     },
   };
 
+  static Map<String, dynamic> buildInnerTubeContext({
+    String hl = 'en',
+    String gl = 'US',
+    String? visitorData,
+  }) {
+    return <String, dynamic>{
+      'client': <String, dynamic>{
+        'clientName': 'WEB_REMIX',
+        'clientVersion': '1.20260707.12.00',
+        'hl': hl,
+        'gl': gl,
+        'platform': 'DESKTOP',
+        if (visitorData != null && visitorData.isNotEmpty)
+          'visitorData': visitorData,
+      },
+    };
+  }
+
   static Dio createInnerTubeDio({
     Map<String, String> Function()? authHeadersBuilder,
+    String Function()? visitorDataGetter,
+    void Function(String visitorData)? onVisitorData,
   }) {
     final dio = Dio(
       BaseOptions(
@@ -38,19 +58,34 @@ class DioClient {
       ),
     );
 
-    if (authHeadersBuilder != null) {
-      dio.interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (options, handler) {
-            final authHeaders = authHeadersBuilder();
-            if (authHeaders.isNotEmpty) {
-              options.headers.addAll(authHeaders);
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final authHeaders = authHeadersBuilder?.call() ?? const {};
+          if (authHeaders.isNotEmpty) {
+            options.headers.addAll(authHeaders);
+          }
+          final visitor = visitorDataGetter?.call() ?? '';
+          if (visitor.isNotEmpty) {
+            options.headers['X-Goog-Visitor-Id'] = visitor;
+          }
+          handler.next(options);
+        },
+        onResponse: (response, handler) {
+          final data = response.data;
+          if (data is Map<String, dynamic> && onVisitorData != null) {
+            final ctx = data['responseContext'];
+            if (ctx is Map<String, dynamic>) {
+              final visitor = ctx['visitorData'];
+              if (visitor is String && visitor.isNotEmpty) {
+                onVisitorData(visitor);
+              }
             }
-            handler.next(options);
-          },
-        ),
-      );
-    }
+          }
+          handler.next(response);
+        },
+      ),
+    );
 
     return dio;
   }

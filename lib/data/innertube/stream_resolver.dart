@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../core/models/track.dart';
@@ -97,15 +98,16 @@ class StreamResolver {
     this._cookieBuilder,
     this._bridge,
     Dio? dio,
-    http.Client Function()? httpClientFactory,
+    this._httpClientFactory,
   })  : _ytOverride = yt,
-        _dio = dio ?? DioClient.createGeneralDio(),
-        _httpClientFactory = httpClientFactory ?? http.Client.new;
+        _dio = dio ?? DioClient.createGeneralDio();
 
   static const Duration _urlTtl = Duration(minutes: 20);
   static const Duration _excludeTtl = Duration(minutes: 10);
   static const Duration _unplayableTtl = Duration(minutes: 10);
-  static const Duration _probeTimeout = Duration(seconds: 6);
+  static const Duration _probeTimeout = Duration(seconds: 3);
+  static const Duration _webRemixWarmBudget = Duration(milliseconds: 4500);
+  static const Duration _webRemixColdCipherBudget = Duration(seconds: 12);
   static const int _authBoundaryBytes = 1024 * 1024; // 1 MiB
   static const int _probeReadBytes = 16 * 1024; // 16 KiB
   static const int _maxRemembered = 32;
@@ -115,7 +117,15 @@ class StreamResolver {
   final YoutubeExplode? _ytOverride;
   final BotGuardBridge? _bridge;
   final Dio _dio;
-  final http.Client Function() _httpClientFactory;
+  final http.Client Function()? _httpClientFactory;
+  http.Client? _ownedHttpClient;
+
+  http.Client get _sharedHttpClient => _ownedHttpClient ??= IOClient(
+        HttpClient()
+          ..maxConnectionsPerHost = 6
+          ..idleTimeout = const Duration(seconds: 30)
+          ..connectionTimeout = const Duration(seconds: 6),
+      );
 
   YoutubeHttpClient? _httpClient;
   YoutubeExplode? _ytInstance;
@@ -140,6 +150,7 @@ class StreamResolver {
   LocalStreamProxy get _proxy => _proxyInstance ??= LocalStreamProxy(
         yt: _yt,
         clientFactory: _httpClientFactory,
+        sharedClient: _httpClientFactory == null ? _sharedHttpClient : null,
         refreshStreamWithHeaders: _refreshForProxy,
         onPlaybackRefused: _onPlaybackRefused,
       );
@@ -234,6 +245,7 @@ class StreamResolver {
   Future<Track?> resolveTrackStream(
     Track track, {
     bool preferOpus = true,
+    int? maxBitrateKbps,
     bool forceRefresh = false,
   }) async {
     lastError = null;
@@ -251,7 +263,7 @@ class StreamResolver {
       return null;
     }
 
-    if (!forceRefresh) {
+    if (!forceRefresh && maxBitrateKbps == null) {
       final cached = _cache[track.id];
       final cachedUrl = cached?.track.audioUrl ?? '';
       if (cached != null &&
@@ -261,16 +273,20 @@ class StreamResolver {
         debugPrint('StreamResolver (cached): ${track.id} -> $cachedUrl');
         return cached.track;
       }
-    } else {
+    } else if (forceRefresh) {
       _cache.remove(track.id);
     }
 
-    final flightKey = '${track.id}:$preferOpus';
+    final flightKey = '${track.id}:$preferOpus:${maxBitrateKbps ?? 'max'}';
     if (!forceRefresh && _inFlight.containsKey(flightKey)) {
       return _inFlight[flightKey]!;
     }
 
-    final future = _resolveUncached(track, preferOpus: preferOpus);
+    final future = _resolveUncached(
+      track,
+      preferOpus: preferOpus,
+      maxBitrateKbps: maxBitrateKbps,
+    );
     _inFlight[flightKey] = future;
     try {
       return await future;
@@ -284,12 +300,14 @@ class StreamResolver {
   Future<Track?> _resolveUncached(
     Track track, {
     required bool preferOpus,
+    int? maxBitrateKbps,
   }) async {
     String? permanentReason;
     try {
       final chosen = await _walkClients(
         track.id,
         preferOpus: preferOpus,
+        maxBitrateKbps: maxBitrateKbps,
         onPermanentReason: (reason) => permanentReason ??= reason,
       );
 
@@ -298,6 +316,9 @@ class StreamResolver {
           _rememberUnplayable(track.id, permanentReason!);
           lastIsPermanentError = true;
           lastError = permanentReason;
+        } else if (lastWasRateLimited) {
+          lastError ??=
+              'YouTube asked to verify this network. Sign in to YouTube Music (top-right profile) to play.';
         } else {
           lastError ??=
               'No playable audio streams available for "${track.title}".';
@@ -371,29 +392,73 @@ class StreamResolver {
   Future<_ResolvedCandidate?> _walkClients(
     String videoId, {
     required bool preferOpus,
+    int? maxBitrateKbps,
     required void Function(String reason)? onPermanentReason,
   }) async {
     final excluded = _excludedFor(videoId);
+    final bridge = _bridge;
+    final triedProfiles = <String>{};
 
-    // 1. Primary authenticated/PoToken client when BotGuard WebView is present.
-    if (_bridge != null && !excluded.contains(PlayerClient.webRemix.profileId)) {
-      final candidate = await _resolveClientStream(
+    // Fast path for real WebViewJsBridge before ZemerCipher/BotGuard are both warm:
+    // try ANDROID_VR first (~200ms, no watch HTML or JS solving) while warming in background.
+    if (bridge is WebViewJsBridge &&
+        (!bridge.isBotGuardReady || !bridge.isCipherReady) &&
+        !excluded.contains(PlayerClient.androidVr.profileId)) {
+      if (!bridge.isBotGuardReady) {
+        unawaited(bridge.warmUp());
+      }
+      triedProfiles.add(PlayerClient.androidVr.profileId);
+      final fastVr = await _resolveClientStream(
         videoId,
-        client: PlayerClient.webRemix,
+        client: PlayerClient.androidVr,
         preferOpus: preferOpus,
+        maxBitrateKbps: maxBitrateKbps,
         onPermanentReason: onPermanentReason,
       );
-      if (candidate != null) return candidate;
+      if (fastVr != null) return fastVr;
+    }
+
+    // 1. Primary authenticated/PoToken client when BotGuard WebView is ready.
+    if (bridge != null && !excluded.contains(PlayerClient.webRemix.profileId)) {
+      if (bridge is WebViewJsBridge && !bridge.isBotGuardReady) {
+        unawaited(bridge.warmUp());
+      } else {
+        final resolveWebRemix = _resolveClientStream(
+          videoId,
+          client: PlayerClient.webRemix,
+          preferOpus: preferOpus,
+          maxBitrateKbps: maxBitrateKbps,
+          onPermanentReason: onPermanentReason,
+        );
+        final candidate = bridge is WebViewJsBridge
+            ? await resolveWebRemix.timeout(
+                bridge.isCipherReady
+                    ? _webRemixWarmBudget
+                    : _webRemixColdCipherBudget,
+                onTimeout: () {
+                  debugPrint(
+                    'StreamResolver WEB_REMIX timed out for $videoId (cipherReady=${bridge.isCipherReady})',
+                  );
+                  return null;
+                },
+              )
+            : await resolveWebRemix;
+        if (candidate != null) return candidate;
+      }
     }
 
     // 2. BitChord modern InnerTube client catalog (`ANDROID_VR`, `IOS`, `TVHTML5`, `ANDROID`).
     for (final client in PlayerClient.fallbackCatalog) {
-      if (excluded.contains(client.profileId)) continue;
-      if (client.needsWatchConfig && _bridge == null) continue;
+      if (excluded.contains(client.profileId) ||
+          triedProfiles.contains(client.profileId)) {
+        continue;
+      }
+      if (client.needsWatchConfig && bridge == null) continue;
       final candidate = await _resolveClientStream(
         videoId,
         client: client,
         preferOpus: preferOpus,
+        maxBitrateKbps: maxBitrateKbps,
         onPermanentReason: onPermanentReason,
       );
       if (candidate != null) return candidate;
@@ -403,6 +468,7 @@ class StreamResolver {
     return _resolveYoutubeExplodeStream(
       videoId,
       preferOpus: preferOpus,
+      maxBitrateKbps: maxBitrateKbps,
       excluded: excluded,
     );
   }
@@ -450,8 +516,19 @@ class StreamResolver {
     final resolvedPlayerUrl = jsPath.startsWith('http')
         ? jsPath
         : 'https://www.youtube.com$jsPath';
-    final bridgeSts = await _bridge?.resolvePlayerSts(resolvedPlayerUrl);
-    final effectiveSts = (bridgeSts != null && bridgeSts > 0) ? bridgeSts : sts;
+    var effectiveSts = sts;
+    final bridge = _bridge;
+    if (bridge != null) {
+      // Always resolve canonical player_ias STS (cached in memory after warmUp)
+      // so InnerTube signs ciphers matching ZemerCipher's player_ias bundle.
+      final bridgeSts = await bridge.resolvePlayerSts(resolvedPlayerUrl);
+      if (bridgeSts != null && bridgeSts > 0) {
+        effectiveSts = bridgeSts;
+      }
+      if (bridge is WebViewJsBridge) {
+        unawaited(bridge.warmPlayerCipher(resolvedPlayerUrl));
+      }
+    }
 
     final config = _WatchSessionConfig(
       sts: effectiveSts,
@@ -468,6 +545,7 @@ class StreamResolver {
     String videoId, {
     required PlayerClient client,
     required bool preferOpus,
+    int? maxBitrateKbps,
     required void Function(String reason)? onPermanentReason,
   }) async {
     try {
@@ -534,8 +612,20 @@ class StreamResolver {
         formats = _extractAudioFormats(playerData);
       }
 
-      if (formats.isEmpty) return null;
-      _sortFormats(formats, preferOpus: preferOpus);
+      if (formats.isEmpty) {
+        final ps = playerData['playabilityStatus'];
+        final status = ps is Map ? (ps['status'] ?? 'UNKNOWN') : 'MISSING';
+        final reason = ps is Map ? (ps['reason'] ?? '') : '';
+        debugPrint(
+          'StreamResolver ${client.profileId}: no audio formats for $videoId (status=$status${reason.toString().isNotEmpty ? ', reason=$reason' : ''})',
+        );
+        return null;
+      }
+      _sortFormats(
+        formats,
+        preferOpus: preferOpus,
+        maxBitrateKbps: maxBitrateKbps,
+      );
 
       // Try up to top 2 distinct formats (e.g. best Opus, then best AAC) in case
       // a codec tier is missing/refused on the edge node.
@@ -726,7 +816,15 @@ class StreamResolver {
     final reason = (ps['reason'] ?? '').toString();
     final lower = reason.toLowerCase();
     if (status == 'LOGIN_REQUIRED') {
-      if (lower.contains('age') || lower.contains('confirm')) {
+      // Bot-check ("Sign in to confirm you're not a bot") is NOT age-restricted
+      // and must NOT be cached as permanently unplayable.
+      if (lower.contains('bot')) {
+        lastWasRateLimited = true;
+        return null;
+      }
+      if (lower.contains('age') ||
+          lower.contains('inappropriate') ||
+          lower.contains('confirm your age')) {
         final cookie = _cookieBuilder?.call().trim() ?? '';
         return cookie.isEmpty
             ? 'This track is age-restricted. Sign in to YouTube Music to play it.'
@@ -752,8 +850,19 @@ class StreamResolver {
   void _sortFormats(
     List<Map<String, dynamic>> formats, {
     required bool preferOpus,
+    int? maxBitrateKbps,
   }) {
+    final ceilingBps = maxBitrateKbps != null ? maxBitrateKbps * 1000 : null;
     formats.sort((a, b) {
+      final aBr = (a['bitrate'] as num?)?.toInt() ?? 0;
+      final bBr = (b['bitrate'] as num?)?.toInt() ?? 0;
+      if (ceilingBps != null) {
+        final aWithin = aBr <= ceilingBps;
+        final bWithin = bBr <= ceilingBps;
+        if (aWithin != bWithin) {
+          return aWithin ? -1 : 1;
+        }
+      }
       final aMime = a['mimeType']?.toString() ?? '';
       final bMime = b['mimeType']?.toString() ?? '';
       final aIsOpus = aMime.contains('webm');
@@ -761,8 +870,6 @@ class StreamResolver {
       if (preferOpus && aIsOpus != bIsOpus) {
         return aIsOpus ? -1 : 1;
       }
-      final aBr = (a['bitrate'] as num?)?.toInt() ?? 0;
-      final bBr = (b['bitrate'] as num?)?.toInt() ?? 0;
       return bBr.compareTo(aBr);
     });
   }
@@ -831,7 +938,10 @@ class StreamResolver {
     }
     mergedHeaders['Range'] = rangeHeader;
 
-    final client = _httpClientFactory();
+    final customFactory = _httpClientFactory;
+    final closeAfterProbe = customFactory != null;
+    final client =
+        closeAfterProbe ? customFactory() : _sharedHttpClient;
     try {
       final req = http.Request('GET', url);
       req.headers.addAll(mergedHeaders);
@@ -839,6 +949,9 @@ class StreamResolver {
       final resp = await client.send(req).timeout(_probeTimeout);
       final status = resp.statusCode;
       if (_refusalCodes.contains(status)) {
+        debugPrint(
+          'StreamResolver probe refused (${url.queryParameters['c']}): status=$status',
+        );
         await resp.stream.drain<void>();
         return _ProbeVerdict.refused;
       }
@@ -849,6 +962,9 @@ class StreamResolver {
 
       final contentType = (resp.headers['content-type'] ?? '').toLowerCase();
       if (!contentType.startsWith('audio/')) {
+        debugPrint(
+          'StreamResolver probe refused (${url.queryParameters['c']}): status=$status ct=$contentType',
+        );
         await resp.stream.drain<void>();
         return _ProbeVerdict.refused;
       }
@@ -867,13 +983,16 @@ class StreamResolver {
       debugPrint('StreamResolver probe failed (${url.queryParameters['c']}): $e');
       return _ProbeVerdict.unreachable;
     } finally {
-      client.close();
+      if (closeAfterProbe) {
+        client.close();
+      }
     }
   }
 
   Future<_ResolvedCandidate?> _resolveYoutubeExplodeStream(
     String videoId, {
     required bool preferOpus,
+    int? maxBitrateKbps,
     required Set<String> excluded,
   }) async {
     final clientsToTry = <(String profileId, YoutubeApiClient apiClient)>[
@@ -891,13 +1010,23 @@ class StreamResolver {
         final audioStreams = manifest.audioOnly.toList();
         if (audioStreams.isEmpty) continue;
 
+        final ceilingBps = maxBitrateKbps != null ? maxBitrateKbps * 1000 : null;
         audioStreams.sort((a, b) {
+          final aBr = a.bitrate.bitsPerSecond;
+          final bBr = b.bitrate.bitsPerSecond;
+          if (ceilingBps != null) {
+            final aWithin = aBr <= ceilingBps;
+            final bWithin = bBr <= ceilingBps;
+            if (aWithin != bWithin) {
+              return aWithin ? -1 : 1;
+            }
+          }
           final aIsOpus = a.codec.mimeType.contains('webm');
           final bIsOpus = b.codec.mimeType.contains('webm');
           if (preferOpus && aIsOpus != bIsOpus) {
             return aIsOpus ? -1 : 1;
           }
-          return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+          return bBr.compareTo(aBr);
         });
 
         final best = audioStreams.first;
@@ -933,6 +1062,8 @@ class StreamResolver {
 
   void dispose() {
     _proxyInstance?.dispose();
+    _ownedHttpClient?.close();
+    _ownedHttpClient = null;
     _ytInstance?.close();
   }
 }

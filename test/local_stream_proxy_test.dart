@@ -271,4 +271,63 @@ void main() {
       await proxy.dispose();
     }
   });
+
+  test('LocalStreamProxy reuses sharedClient without closing it across chunks',
+      () async {
+    const totalBytes = 1200 * 1024;
+    final payload = Uint8List.fromList(
+      List.generate(totalBytes, (i) => i % 241),
+    );
+    var closeCount = 0;
+    final shared = _TrackingMockClient((request, _) async {
+      final range = request.headers['Range'] ?? '';
+      final parts = range.replaceFirst('bytes=', '').split('-');
+      final start = int.parse(parts[0]);
+      final end = int.parse(parts[1]);
+      final slice = payload.sublist(start, end + 1);
+      return http.StreamedResponse(
+        Stream.value(slice),
+        206,
+        contentLength: slice.length,
+      );
+    }, onClose: () => closeCount++);
+
+    final proxy = LocalStreamProxy(
+      yt: YoutubeExplode(),
+      sharedClient: shared,
+    );
+    final info = _fakeStream(
+      videoId: 'sharedPool1',
+      url: 'https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR',
+      sizeBytes: payload.length,
+    );
+    final proxyUri = await proxy.registerAndGetUri(info, profileId: 'ANDROID_VR');
+
+    final client = http.Client();
+    try {
+      final resp = await client.get(proxyUri);
+      expect(resp.statusCode, equals(200));
+      expect(resp.bodyBytes, equals(payload));
+      expect(closeCount, equals(0));
+    } finally {
+      client.close();
+      await proxy.dispose();
+      shared.close();
+    }
+  });
+}
+
+class _TrackingMockClient extends MockClient {
+  _TrackingMockClient(
+    super.fn, {
+    required this.onClose,
+  }) : super.streaming();
+
+  final void Function() onClose;
+
+  @override
+  void close() {
+    onClose();
+    super.close();
+  }
 }

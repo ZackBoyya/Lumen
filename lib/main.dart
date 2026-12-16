@@ -41,9 +41,13 @@ Future<void> main() async {
   final gapless = prefs.getBool('lumen_gapless_enabled') ?? true;
   final crossfade = prefs.getInt('lumen_crossfade_seconds') ?? 4;
   final speed = prefs.getDouble('lumen_playback_speed') ?? 1.0;
+  final skipSilence = prefs.getBool('lumen_skip_silence') ?? false;
+  final normalize = prefs.getBool('lumen_loudness_normalization') ?? false;
   await audioHandler.setGaplessEnabled(gapless);
   await audioHandler.setCrossfadeSeconds(crossfade);
   await audioHandler.setSpeed(speed);
+  await audioHandler.setSkipSilenceEnabled(skipSilence);
+  await audioHandler.setLoudnessNormalization(normalize);
 
   runApp(
     ProviderScope(

@@ -277,6 +277,10 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<void> clearHistory() async {
+    await delete(historyTable).go();
+  }
+
   Stream<List<Track>> watchHistory({int limit = 30}) {
     final query = select(historyTable).join([
       innerJoin(tracksTable, tracksTable.id.equalsExp(historyTable.trackId)),

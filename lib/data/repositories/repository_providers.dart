@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,7 +20,19 @@ final innerTubeServiceProvider = Provider<InnerTubeService>((ref) {
   return InnerTubeService(
     dio: DioClient.createInnerTubeDio(
       authHeadersBuilder: authNotifier.buildAuthHeaders,
+      visitorDataGetter: () => ref.read(settingsProvider).visitorData,
+      onVisitorData: (visitor) {
+        ref.read(settingsProvider.notifier).setVisitorData(visitor);
+      },
     ),
+    contextBuilder: () {
+      final settings = ref.read(settingsProvider);
+      return DioClient.buildInnerTubeContext(
+        hl: settings.contentLanguage,
+        gl: settings.effectiveContentRegion,
+        visitorData: settings.visitorData,
+      );
+    },
   );
 });
 
@@ -56,8 +70,10 @@ final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
 final selectedMoodProvider = StateProvider<String>((ref) => 'All');
 
 final homeFeedProvider = FutureProvider<List<HomeSection>>((ref) async {
-  // Re-fetch personalized home feed whenever auth state changes.
-  ref.watch(ytmAuthProvider.select((s) => s.isSignedIn));
+  // Re-fetch personalized home feed whenever auth, region, or language changes.
+  ref.watch(ytmAuthProvider.select((s) => s.cookie));
+  ref.watch(settingsProvider.select((s) => s.contentRegion));
+  ref.watch(settingsProvider.select((s) => s.contentLanguage));
   final mood = ref.watch(selectedMoodProvider);
   final repo = ref.watch(musicRepositoryProvider);
   if (mood == 'All') {
@@ -82,6 +98,8 @@ final homeFeedProvider = FutureProvider<List<HomeSection>>((ref) async {
 final exploreFilterProvider = StateProvider<String?>((ref) => null);
 
 final exploreFeedProvider = FutureProvider<List<HomeSection>>((ref) async {
+  ref.watch(settingsProvider.select((s) => s.contentRegion));
+  ref.watch(settingsProvider.select((s) => s.contentLanguage));
   final filter = ref.watch(exploreFilterProvider);
   final repo = ref.watch(musicRepositoryProvider);
   if (filter == 'new_releases') {
@@ -216,19 +234,34 @@ class PlaybackController {
     _ref.read(playbackErrorProvider.notifier).state = null;
 
     final handler = _ref.read(audioHandlerProvider);
-    final preferOpus = _ref.read(settingsProvider).preferOpusHighQuality;
     final musicRepo = _ref.read(musicRepositoryProvider);
     final libraryRepo = _ref.read(libraryRepositoryProvider);
     final resolver = _ref.read(streamResolverProvider);
 
-    handler.onResolveStream = (track) => musicRepo.resolvePlayableTrack(
-          track,
-          preferOpus: preferOpus,
-        );
+    handler.onResolveStream = (track) {
+      final s = _ref.read(settingsProvider);
+      return musicRepo.resolvePlayableTrack(
+        track,
+        preferOpus: s.preferOpusHighQuality,
+        maxBitrateKbps: s.streamQuality.maxBitrateKbps,
+      );
+    };
+    handler.onFetchRadioTracks = (seed) {
+      if (!_ref.read(settingsProvider).autoPlayRadio) {
+        return Future.value(const []);
+      }
+      return musicRepo.getUpNext(seed.id);
+    };
+    handler.onTrackStarted = (track) => libraryRepo.recordPlayHistory(track);
+    handler.onTrackResolving = (track) {
+      _ref.read(resolvingTrackProvider.notifier).state = track;
+    };
     handler.onRecoverStream = (track) async {
+      final s = _ref.read(settingsProvider);
       final recovered = await musicRepo.resolvePlayableTrack(
         track,
-        preferOpus: preferOpus,
+        preferOpus: s.preferOpusHighQuality,
+        maxBitrateKbps: s.streamQuality.maxBitrateKbps,
         forceRefresh: true,
       );
       if (recovered == null && resolver.lastError != null) {
@@ -242,9 +275,11 @@ class PlaybackController {
     _ref.read(resolvingTrackProvider.notifier).state = target;
 
     try {
+      final s = _ref.read(settingsProvider);
       final resolvedTarget = await musicRepo.resolvePlayableTrack(
         target,
-        preferOpus: preferOpus,
+        preferOpus: s.preferOpusHighQuality,
+        maxBitrateKbps: s.streamQuality.maxBitrateKbps,
       );
 
       if (resolvedTarget == null) {
@@ -255,7 +290,7 @@ class PlaybackController {
 
       final updatedTracks = List<Track>.from(tracks);
       updatedTracks[safeIdx] = resolvedTarget;
-      await libraryRepo.recordPlayHistory(resolvedTarget);
+      unawaited(libraryRepo.recordPlayHistory(resolvedTarget));
 
       await handler.setQueueAndPlay(updatedTracks, initialIndex: safeIdx);
       final resolving = _ref.read(resolvingTrackProvider);

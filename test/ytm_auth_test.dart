@@ -1,8 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:lumen/core/network/dio_client.dart';
 import 'package:lumen/data/innertube/innertube_parsers.dart';
 import 'package:lumen/data/innertube/ytm_auth_service.dart';
+import 'package:lumen/data/local/settings_service.dart';
+import 'package:lumen/features/auth/ytm_login_sheet.dart';
 
 void main() {
   test('YtmAuthNotifier extracts SAPISID and builds SAPISIDHASH', () {
@@ -190,6 +193,75 @@ void main() {
 
     await notifier.signOut();
     expect(vault.data, isEmpty);
+  });
+
+  test('SettingsNotifier persists contentRegion and visitorData for InnerTube context',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsNotifier(prefs);
+
+    await settings.setContentRegion('jp');
+    await settings.setVisitorData('Cgt_visitor_123');
+
+    expect(settings.state.contentRegion, equals('JP'));
+    expect(settings.state.effectiveContentRegion, equals('JP'));
+    expect(settings.state.visitorData, equals('Cgt_visitor_123'));
+
+    final ctx = DioClient.buildInnerTubeContext(
+      gl: settings.state.effectiveContentRegion,
+      visitorData: settings.state.visitorData,
+    );
+    final client = ctx['client'] as Map<String, dynamic>;
+    expect(client['gl'], equals('JP'));
+    expect(client['visitorData'], equals('Cgt_visitor_123'));
+
+    expect(
+      YtmWebCookieBridge.hasFullAuthCookies('SAPISID=abc; PREF=hl=en'),
+      isFalse,
+    );
+    expect(
+      YtmWebCookieBridge.hasFullAuthCookies(
+        'SAPISID=abc; __Secure-3PSID=secret_psid',
+      ),
+      isTrue,
+    );
+  });
+
+  test(
+      'SettingsNotifier persists BitChord playback, quality, and content language settings',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = SettingsNotifier(prefs);
+
+    expect(settings.state.streamQuality, equals(StreamQuality.high));
+    expect(StreamQuality.balanced.maxBitrateKbps, equals(140));
+    expect(StreamQuality.saver.maxBitrateKbps, equals(76));
+    expect(settings.state.skipSilenceEnabled, isFalse);
+    expect(settings.state.loudnessNormalization, isFalse);
+    expect(settings.state.autoPlayRadio, isTrue);
+    expect(settings.state.contentLanguage, equals('en'));
+
+    await settings.setStreamQuality(StreamQuality.saver);
+    await settings.setSkipSilenceEnabled(true);
+    await settings.setLoudnessNormalization(true);
+    await settings.setAutoPlayRadio(false);
+    await settings.setContentLanguage('ms');
+
+    final reloaded = SettingsNotifier(prefs);
+    expect(reloaded.state.streamQuality, equals(StreamQuality.saver));
+    expect(reloaded.state.skipSilenceEnabled, isTrue);
+    expect(reloaded.state.loudnessNormalization, isTrue);
+    expect(reloaded.state.autoPlayRadio, isFalse);
+    expect(reloaded.state.contentLanguage, equals('ms'));
+
+    final ctx = DioClient.buildInnerTubeContext(
+      hl: reloaded.state.contentLanguage,
+      gl: reloaded.state.effectiveContentRegion,
+    );
+    final client = ctx['client'] as Map<String, dynamic>;
+    expect(client['hl'], equals('ms'));
   });
 }
 

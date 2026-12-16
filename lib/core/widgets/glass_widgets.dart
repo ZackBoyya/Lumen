@@ -630,6 +630,122 @@ class LumenAccountAvatar extends StatelessWidget {
   }
 }
 
+/// Compact signed-in profile bar displaying the user's YouTube Music profile
+/// picture, username, and `@handle` across Home and Library screens.
+class SignedInAccountBar extends StatelessWidget {
+  const SignedInAccountBar({
+    super.key,
+    required this.avatarUrl,
+    required this.displayName,
+    this.handle = '',
+    this.onTap,
+  });
+
+  final String avatarUrl;
+  final String displayName;
+  final String handle;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final name =
+        displayName.trim().isNotEmpty ? displayName.trim() : 'YouTube Music';
+    final subtitle =
+        handle.trim().isNotEmpty ? handle.trim() : 'YouTube Music connected';
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            gradient: LinearGradient(
+              colors: [
+                LumenColors.surfaceElevated.withValues(alpha: 0.92),
+                LumenColors.surface.withValues(alpha: 0.88),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.10),
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            children: [
+              LumenAccountAvatar(
+                avatarUrl: avatarUrl,
+                displayName: name,
+                isSignedIn: true,
+                size: 42,
+                showOnlineBadge: true,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: LumenColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: LumenColors.emerald.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: LumenColors.emerald.withValues(alpha: 0.32),
+                  ),
+                ),
+                child: const Text(
+                  'Signed in',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: LumenColors.emerald,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: LumenColors.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 void showLumenToast(BuildContext context, String message) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;

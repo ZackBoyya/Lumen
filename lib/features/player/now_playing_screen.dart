@@ -60,10 +60,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
   @override
   Widget build(BuildContext context) {
     final isOpen = ref.watch(isNowPlayingOpenProvider);
-    final track = ref.watch(currentTrackProvider).valueOrNull;
+    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
+    final currentTrack = ref.watch(currentTrackProvider).valueOrNull;
+    final resolvingTrack = ref.watch(resolvingTrackProvider);
+    final isLoading = resolvingTrack != null &&
+        !(isPlaying && currentTrack?.id == resolvingTrack.id);
+    final track = resolvingTrack ?? currentTrack;
     final palette =
         ref.watch(artworkPaletteProvider).valueOrNull ?? ArtworkPalette.fallback;
-    final isPlaying = ref.watch(isPlayingProvider).valueOrNull ?? false;
     final position = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
     final duration =
         ref.watch(durationProvider).valueOrNull ?? track?.duration ?? Duration.zero;
@@ -111,7 +115,37 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(24, 10, 24, 20),
                       child: track == null
-                          ? const Center(child: Text('No track selected'))
+                          ? Column(
+                              children: [
+                                GestureDetector(
+                                  onTap: _close,
+                                  child: Container(
+                                    width: 44,
+                                    height: 5,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.34),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Center(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Text('No track selected'),
+                                        const SizedBox(height: 12),
+                                        TextButton(
+                                          onPressed: _close,
+                                          child: const Text('Dismiss'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            )
                           : Column(
                               children: [
                                 _buildTopBar(track),
@@ -125,7 +159,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                   ),
                                 ),
                                 if (_mode == NowPlayingMode.artwork)
-                                  _buildTrackMeta(track),
+                                  _buildTrackMeta(track, isLoading: isLoading),
                                 _buildProgressBar(
                                   track,
                                   position,
@@ -133,7 +167,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                   handler,
                                 ),
                                 const SizedBox(height: 14),
-                                _buildControls(isPlaying, handler),
+                                _buildControls(isPlaying, isLoading, handler),
                                 const SizedBox(height: 12),
                                 _buildVolumeSlider(handler),
                                 const SizedBox(height: 10),
@@ -325,7 +359,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     }
   }
 
-  Widget _buildTrackMeta(Track track) {
+  Widget _buildTrackMeta(Track track, {bool isLoading = false}) {
     final likedList = ref.watch(likedTracksProvider).valueOrNull ?? const [];
     final isLiked =
         track.isLiked || likedList.any((element) => element.id == track.id);
@@ -351,7 +385,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  track.artist,
+                  isLoading
+                      ? 'Resolving stream • ${track.artist}'
+                      : track.artist,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -502,7 +538,11 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     );
   }
 
-  Widget _buildControls(bool isPlaying, AudioPlayerHandler handler) {
+  Widget _buildControls(
+    bool isPlaying,
+    bool isLoading,
+    AudioPlayerHandler handler,
+  ) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -544,7 +584,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
           ),
         ),
         GestureDetector(
-          onTap: () => isPlaying ? handler.pause() : handler.play(),
+          onTap: isLoading
+              ? null
+              : () => isPlaying ? handler.pause() : handler.play(),
           child: Container(
             width: 68,
             height: 68,
@@ -552,11 +594,22 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
               color: Colors.white,
               shape: BoxShape.circle,
             ),
-            child: Icon(
-              isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              size: 40,
-              color: Colors.black,
-            ),
+            child: isLoading
+                ? const Center(
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(
+                        color: Colors.black,
+                        strokeWidth: 2.8,
+                      ),
+                    ),
+                  )
+                : Icon(
+                    isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    size: 40,
+                    color: Colors.black,
+                  ),
           ),
         ),
         IconButton(

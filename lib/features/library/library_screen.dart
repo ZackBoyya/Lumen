@@ -136,6 +136,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           ],
         ),
         const SizedBox(height: 10),
+        if (auth.isSignedIn) ...[
+          SignedInAccountBar(
+            avatarUrl: auth.avatarUrl,
+            displayName: auth.accountName,
+            handle: auth.accountHandle,
+            onTap: () => YtmLoginSheet.show(context),
+          ),
+          const SizedBox(height: 14),
+        ],
 
         // BitChord LibraryLinkList (hairline folder rows)
         _LibraryLinkList(

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import 'player_client.dart';
@@ -41,17 +42,20 @@ typedef PlaybackRefusedCallback = void Function(
 class LocalStreamProxy {
   LocalStreamProxy({
     required this._yt,
-    http.Client Function()? clientFactory,
+    this._clientFactory,
+    this._sharedClient,
     this._refreshStream,
     this._refreshStreamWithHeaders,
     this._onPlaybackRefused,
-  }) : _clientFactory = clientFactory ?? http.Client.new;
+  });
 
   static const Set<int> _refusalCodes = {403, 404, 410};
   static const int _maxEmptyRanges = 3;
 
   final YoutubeExplode _yt;
-  final http.Client Function() _clientFactory;
+  final http.Client Function()? _clientFactory;
+  final http.Client? _sharedClient;
+  http.Client? _ownedSharedClient;
   final Future<AudioOnlyStreamInfo?> Function(String videoId, int preferredTag)?
       _refreshStream;
   final ProxyStreamRefresh? _refreshStreamWithHeaders;
@@ -59,6 +63,25 @@ class LocalStreamProxy {
   final Map<String, _ProxyEntry> _streams = {};
   final String _sessionToken = _generateSessionToken();
   HttpServer? _server;
+
+  ({http.Client client, bool closeOnDone}) _acquireClient() {
+    if (_clientFactory != null) {
+      return (client: _clientFactory(), closeOnDone: true);
+    }
+    if (_sharedClient != null) {
+      return (client: _sharedClient, closeOnDone: false);
+    }
+    _ownedSharedClient ??= _createKeepAliveClient();
+    return (client: _ownedSharedClient!, closeOnDone: false);
+  }
+
+  static http.Client _createKeepAliveClient() {
+    final io = HttpClient()
+      ..maxConnectionsPerHost = 6
+      ..idleTimeout = const Duration(seconds: 30)
+      ..connectionTimeout = const Duration(seconds: 6);
+    return IOClient(io);
+  }
 
   static String _generateSessionToken() {
     final rng = math.Random.secure();
@@ -140,6 +163,7 @@ class LocalStreamProxy {
     }
 
     final resp = request.response;
+    resp.bufferOutput = false;
     if (request.method == 'HEAD') {
       final contentLength = (end - start + 1).clamp(0, totalBytes);
       _writeResponseHeaders(
@@ -183,6 +207,7 @@ class LocalStreamProxy {
       final upstreamStream = _streamRemainingChunks(
         opened.firstChunk,
         opened.firstClient,
+        opened.closeFirstClient,
         activeEntry,
         start: clampedStart,
         targetEnd: clampedEnd,
@@ -226,6 +251,7 @@ class LocalStreamProxy {
         _ProxyEntry entry,
         http.StreamedResponse firstChunk,
         http.Client firstClient,
+        bool closeFirstClient,
       })> _openWithRefresh(
     _ProxyEntry entry, {
     required int start,
@@ -234,9 +260,9 @@ class LocalStreamProxy {
     final info = entry.info;
     final chunkBytes = _chunkBytesFor(info.url);
     final firstEnd = math.min(end, start + chunkBytes - 1);
-    final primaryClient = _clientFactory();
+    final primaryHandle = _acquireClient();
     final primaryResp = await _sendRange(
-      primaryClient,
+      primaryHandle.client,
       info.url,
       start: start,
       end: firstEnd,
@@ -249,7 +275,8 @@ class LocalStreamProxy {
       return (
         entry: entry,
         firstChunk: primaryResp,
-        firstClient: primaryClient,
+        firstClient: primaryHandle.client,
+        closeFirstClient: primaryHandle.closeOnDone,
       );
     }
 
@@ -261,7 +288,9 @@ class LocalStreamProxy {
       );
     }
     await primaryResp.stream.drain<void>();
-    primaryClient.close();
+    if (primaryHandle.closeOnDone) {
+      primaryHandle.client.close();
+    }
 
     final freshEntry = await _resolveFallbackEntry(info);
     if (freshEntry == null) {
@@ -281,9 +310,9 @@ class LocalStreamProxy {
       freshStart + freshChunkBytes - 1,
     );
 
-    final retryClient = _clientFactory();
+    final retryHandle = _acquireClient();
     final retryResp = await _sendRange(
-      retryClient,
+      retryHandle.client,
       fresh.url,
       start: freshStart,
       end: freshEnd,
@@ -301,7 +330,9 @@ class LocalStreamProxy {
         );
       }
       await retryResp.stream.drain<void>();
-      retryClient.close();
+      if (retryHandle.closeOnDone) {
+        retryHandle.client.close();
+      }
       throw HttpException(
         'Refreshed upstream stream returned HTTP ${retryResp.statusCode}',
       );
@@ -310,7 +341,8 @@ class LocalStreamProxy {
     return (
       entry: freshEntry,
       firstChunk: retryResp,
-      firstClient: retryClient,
+      firstClient: retryHandle.client,
+      closeFirstClient: retryHandle.closeOnDone,
     );
   }
 
@@ -374,10 +406,37 @@ class LocalStreamProxy {
   Stream<List<int>> _streamRemainingChunks(
     http.StreamedResponse firstResponse,
     http.Client firstClient,
+    bool closeFirstClient,
     _ProxyEntry entry, {
     required int start,
     required int targetEnd,
   }) async* {
+    final info = entry.info;
+    final chunkBytes = _chunkBytesFor(info.url);
+
+    Future<({http.StreamedResponse resp, http.Client client, bool closeOnDone})>?
+        startChunkFetch(int chunkStart) {
+      if (chunkStart > targetEnd) return null;
+      final chunkEnd = math.min(targetEnd, chunkStart + chunkBytes - 1);
+      final handle = _acquireClient();
+      return _sendRange(
+        handle.client,
+        info.url,
+        start: chunkStart,
+        end: chunkEnd,
+        headers: entry.headers,
+      ).then((resp) => (
+            resp: resp,
+            client: handle.client,
+            closeOnDone: handle.closeOnDone,
+          ));
+    }
+
+    // Pipeline chunk 1 while streaming chunk 0 so keep-alive connections don't
+    // stall between bounded 512 KiB / 1 MiB windows.
+    var nextStart = start + chunkBytes;
+    var lookaheadFuture = startChunkFetch(nextStart);
+
     var cursor = start;
     try {
       await for (final chunk in firstResponse.stream) {
@@ -393,60 +452,99 @@ class LocalStreamProxy {
           if (cursor > targetEnd) break;
         }
       }
+    } catch (_) {
+      await _cleanupLookahead(lookaheadFuture);
+      lookaheadFuture = null;
+      rethrow;
     } finally {
-      firstClient.close();
+      if (closeFirstClient) {
+        firstClient.close();
+      }
     }
 
-    final info = entry.info;
-    final chunkBytes = _chunkBytesFor(info.url);
     var emptyChunks = 0;
 
-    while (cursor <= targetEnd) {
-      final chunkEnd = math.min(targetEnd, cursor + chunkBytes - 1);
-      final client = _clientFactory();
-      var receivedForChunk = 0;
-      try {
-        final resp = await _sendRange(
-          client,
-          info.url,
-          start: cursor,
-          end: chunkEnd,
-          headers: entry.headers,
-        );
-        if (resp.statusCode >= 400) {
-          if (_refusalCodes.contains(resp.statusCode)) {
-            _onPlaybackRefused?.call(info.url, resp.statusCode, entry.profileId);
-          }
-          await resp.stream.drain<void>();
-          throw HttpException('Upstream chunk HTTP ${resp.statusCode}');
+    try {
+      while (cursor <= targetEnd) {
+        final Future<
+            ({
+              http.StreamedResponse resp,
+              http.Client client,
+              bool closeOnDone,
+            })> pending;
+        if (lookaheadFuture != null && cursor == nextStart) {
+          pending = lookaheadFuture;
+          lookaheadFuture = null;
+        } else {
+          await _cleanupLookahead(lookaheadFuture);
+          lookaheadFuture = null;
+          pending = startChunkFetch(cursor)!;
         }
-        await for (final piece in resp.stream) {
-          if (piece.isEmpty) continue;
-          final remainingNeeded = (targetEnd - cursor + 1).clamp(0, piece.length);
-          if (remainingNeeded <= 0) break;
-          final slice = remainingNeeded == piece.length
-              ? piece
-              : piece.sublist(0, remainingNeeded);
-          cursor += slice.length;
-          receivedForChunk += slice.length;
-          yield slice;
-          if (cursor > targetEnd) break;
-        }
-      } finally {
-        client.close();
-      }
+        final fetched = await pending;
+        final resp = fetched.resp;
+        var receivedForChunk = 0;
 
-      if (receivedForChunk == 0) {
-        emptyChunks++;
-        if (emptyChunks >= _maxEmptyRanges) {
-          throw HttpException(
-            'Upstream chunk truncated cleanly before byte $cursor',
-          );
+        try {
+          if (resp.statusCode >= 400) {
+            if (_refusalCodes.contains(resp.statusCode)) {
+              _onPlaybackRefused?.call(info.url, resp.statusCode, entry.profileId);
+            }
+            await resp.stream.drain<void>();
+            throw HttpException('Upstream chunk HTTP ${resp.statusCode}');
+          }
+
+          // Start prefetching the subsequent chunk only once this chunk is healthy.
+          nextStart = cursor + chunkBytes;
+          if (nextStart <= targetEnd) {
+            lookaheadFuture = startChunkFetch(nextStart);
+          }
+
+          await for (final piece in resp.stream) {
+            if (piece.isEmpty) continue;
+            final remainingNeeded = (targetEnd - cursor + 1).clamp(0, piece.length);
+            if (remainingNeeded <= 0) break;
+            final slice = remainingNeeded == piece.length
+                ? piece
+                : piece.sublist(0, remainingNeeded);
+            cursor += slice.length;
+            receivedForChunk += slice.length;
+            yield slice;
+            if (cursor > targetEnd) break;
+          }
+        } finally {
+          if (fetched.closeOnDone) {
+            fetched.client.close();
+          }
         }
-      } else {
-        emptyChunks = 0;
+
+        if (receivedForChunk == 0) {
+          emptyChunks++;
+          if (emptyChunks >= _maxEmptyRanges) {
+            throw HttpException(
+              'Upstream chunk truncated cleanly before byte $cursor',
+            );
+          }
+        } else {
+          emptyChunks = 0;
+        }
       }
+    } finally {
+      await _cleanupLookahead(lookaheadFuture);
     }
+  }
+
+  Future<void> _cleanupLookahead(
+    Future<({http.StreamedResponse resp, http.Client client, bool closeOnDone})>?
+        future,
+  ) async {
+    if (future == null) return;
+    try {
+      final fetched = await future;
+      await fetched.resp.stream.drain<void>();
+      if (fetched.closeOnDone) {
+        fetched.client.close();
+      }
+    } catch (_) {}
   }
 
   Future<http.StreamedResponse> _sendRange(
@@ -479,5 +577,7 @@ class LocalStreamProxy {
   Future<void> dispose() async {
     await _server?.close(force: true);
     _server = null;
+    _ownedSharedClient?.close();
+    _ownedSharedClient = null;
   }
 }

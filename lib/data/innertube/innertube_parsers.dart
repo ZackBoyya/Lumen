@@ -6,7 +6,6 @@ class InnerTubeParsers {
   InnerTubeParsers._();
 
   static List<HomeSection> parseHomeFeed(Map<String, dynamic> json) {
-    final sections = <HomeSection>[];
     final tabs = _asList(
       _path(json, [
         'contents',
@@ -14,7 +13,7 @@ class InnerTubeParsers {
         'tabs',
       ]),
     );
-    if (tabs.isEmpty) return sections;
+    if (tabs.isEmpty) return const [];
 
     final sectionContents = _asList(
       _path(tabs.first, [
@@ -24,6 +23,73 @@ class InnerTubeParsers {
         'contents',
       ]),
     );
+
+    return _parseSectionListContents(sectionContents);
+  }
+
+  /// Parses continuation pages returned by `/browse` for `FEmusic_home`.
+  static List<HomeSection> parseHomeContinuation(Map<String, dynamic> json) {
+    final direct = _asList(
+      _path(json, [
+        'continuationContents',
+        'sectionListContinuation',
+        'contents',
+      ]),
+    );
+    if (direct.isNotEmpty) {
+      return _parseSectionListContents(direct);
+    }
+
+    final actions = _asList(json['onResponseReceivedActions']);
+    final sections = <HomeSection>[];
+    for (final action in actions) {
+      final items = _asList(
+        _path(action, ['appendContinuationItemsAction', 'continuationItems']),
+      );
+      if (items.isNotEmpty) {
+        sections.addAll(_parseSectionListContents(items));
+      }
+    }
+    return sections;
+  }
+
+  /// Extracts the next `sectionListRenderer` / `sectionListContinuation` token.
+  static String? extractHomeContinuationToken(Map<String, dynamic> json) {
+    final initialContinuations = _asList(
+      _path(json, [
+        'contents',
+        'singleColumnBrowseResultsRenderer',
+        'tabs',
+        0,
+        'tabRenderer',
+        'content',
+        'sectionListRenderer',
+        'continuations',
+      ]),
+    );
+    final contContinuations = _asList(
+      _path(json, [
+        'continuationContents',
+        'sectionListContinuation',
+        'continuations',
+      ]),
+    );
+    final list = initialContinuations.isNotEmpty
+        ? initialContinuations
+        : contContinuations;
+    for (final entry in list) {
+      final token = _asString(
+        _path(entry, ['nextContinuationData', 'continuation']),
+      );
+      if (token.isNotEmpty) return token;
+    }
+    return null;
+  }
+
+  static List<HomeSection> _parseSectionListContents(
+    List<dynamic> sectionContents,
+  ) {
+    final sections = <HomeSection>[];
 
     for (final rawSection in sectionContents) {
       if (rawSection is! Map<String, dynamic>) continue;
@@ -59,7 +125,38 @@ class InnerTubeParsers {
         continue;
       }
 
-      final carousel = rawSection['musicCarouselShelfRenderer'];
+      final shelf = rawSection['musicShelfRenderer'];
+      if (shelf is Map<String, dynamic>) {
+        final shelfTitle = _extractText(shelf['title']);
+        final tracks = <Track>[];
+        final browseItems = <BrowseItem>[];
+        for (final item in _asList(shelf['contents'])) {
+          if (item is! Map<String, dynamic>) continue;
+          final responsive = item['musicResponsiveListItemRenderer'];
+          if (responsive is Map<String, dynamic>) {
+            final track = _parseResponsiveTrack(responsive);
+            if (track != null) {
+              tracks.add(track);
+            } else {
+              final browseItem = _parseResponsiveBrowseItem(responsive);
+              if (browseItem != null) browseItems.add(browseItem);
+            }
+          }
+        }
+        if (tracks.isNotEmpty || browseItems.isNotEmpty) {
+          sections.add(
+            HomeSection(
+              title: shelfTitle.isEmpty ? 'Trending songs' : shelfTitle,
+              tracks: tracks,
+              items: browseItems,
+            ),
+          );
+        }
+        continue;
+      }
+
+      final carousel = rawSection['musicCarouselShelfRenderer'] ??
+          rawSection['musicImmersiveCarouselShelfRenderer'];
       if (carousel is! Map<String, dynamic>) continue;
 
       final headerTitle = _extractText(
@@ -552,9 +649,12 @@ class InnerTubeParsers {
         final email = _extractText(node['email']);
         final handle = channelHandle.isNotEmpty ? channelHandle : email;
         final photoThumbs = _asList(_path(node, ['accountPhoto', 'thumbnails']));
+        final fallbackThumbs = photoThumbs.isNotEmpty
+            ? photoThumbs
+            : _asList(_path(node, ['avatar', 'thumbnails']));
         var avatarUrl = '';
-        if (photoThumbs.isNotEmpty) {
-          avatarUrl = _asString((photoThumbs.last as Map?)?['url']);
+        if (fallbackThumbs.isNotEmpty) {
+          avatarUrl = _asString((fallbackThumbs.last as Map?)?['url']);
           if (avatarUrl.startsWith('//')) {
             avatarUrl = 'https:$avatarUrl';
           }

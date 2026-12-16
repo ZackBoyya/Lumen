@@ -7,41 +7,123 @@ import 'innertube_parsers.dart';
 
 /// Client for YouTube Music InnerTube endpoints (home, search, browse, next).
 class InnerTubeService {
-  InnerTubeService({Dio? dio}) : _dio = dio ?? DioClient.createInnerTubeDio();
+  InnerTubeService({
+    Dio? dio,
+    Map<String, dynamic> Function()? contextBuilder,
+  })  : _dio = dio ?? DioClient.createInnerTubeDio(),
+        _contextBuilder = contextBuilder;
 
   final Dio _dio;
+  final Map<String, dynamic> Function()? _contextBuilder;
+
+  Map<String, dynamic> get _context =>
+      _contextBuilder?.call() ?? DioClient.innerTubeContext;
 
   Future<List<HomeSection>> fetchHomeFeed() async {
     final sections = <HomeSection>[];
+    final seenTitles = <String>{};
 
+    void addUnique(Iterable<HomeSection> incoming) {
+      for (final sec in incoming) {
+        final key = sec.title.trim().toLowerCase();
+        if (key.isEmpty || seenTitles.contains(key)) continue;
+        seenTitles.add(key);
+        sections.add(sec);
+      }
+    }
+
+    String? continuation;
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '/browse',
         data: <String, dynamic>{
-          'context': DioClient.innerTubeContext,
+          'context': _context,
           'browseId': 'FEmusic_home',
         },
       );
       final data = response.data;
       if (data != null) {
-        sections.addAll(InnerTubeParsers.parseHomeFeed(data));
+        addUnique(InnerTubeParsers.parseHomeFeed(data));
+        continuation = InnerTubeParsers.extractHomeContinuationToken(data);
       }
     } catch (_) {
       // Fall through to explore/charts fallback below.
     }
 
-    if (sections.length < 2) {
+    // Load up to 2 continuation pages so Home includes Speed Dial, Mixed for
+    // You, Forgotten Favorites, Trending, New Releases, and recommended shelves.
+    for (var page = 0; page < 2 && continuation != null; page++) {
+      try {
+        final contResp = await _dio.post<Map<String, dynamic>>(
+          '/browse',
+          queryParameters: <String, dynamic>{
+            'ctoken': continuation,
+            'continuation': continuation,
+            'type': 'next',
+          },
+          data: <String, dynamic>{
+            'context': _context,
+          },
+        );
+        final contData = contResp.data;
+        if (contData == null) break;
+        addUnique(InnerTubeParsers.parseHomeContinuation(contData));
+        continuation = InnerTubeParsers.extractHomeContinuationToken(contData);
+      } catch (_) {
+        break;
+      }
+    }
+
+    bool hasTrendingTracks() => sections.any((s) {
+          final lower = s.title.toLowerCase();
+          return s.tracks.isNotEmpty &&
+              (lower.contains('trending') ||
+                  lower.contains('top songs') ||
+                  lower.contains('chart'));
+        });
+
+    // Enrich Home with Trending Songs / Charts when not returned by FEmusic_home.
+    if (!hasTrendingTracks()) {
+      try {
+        final chartsResp = await _dio.post<Map<String, dynamic>>(
+          '/browse',
+          data: <String, dynamic>{
+            'context': _context,
+            'browseId': 'FEmusic_charts',
+          },
+        );
+        final chartsData = chartsResp.data;
+        if (chartsData != null) {
+          final chartSections = InnerTubeParsers.parseHomeFeed(chartsData);
+          final trendingSec = chartSections.cast<HomeSection?>().firstWhere(
+                (s) => s != null && s.tracks.isNotEmpty,
+                orElse: () => null,
+              );
+          if (trendingSec != null) {
+            addUnique([
+              HomeSection(
+                title: 'Trending songs',
+                subtitle: 'POPULAR RIGHT NOW',
+                tracks: trendingSec.tracks.take(20).toList(),
+              ),
+            ]);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (sections.length < 3 || !hasTrendingTracks()) {
       try {
         final exploreResp = await _dio.post<Map<String, dynamic>>(
           '/browse',
           data: <String, dynamic>{
-            'context': DioClient.innerTubeContext,
+            'context': _context,
             'browseId': 'FEmusic_explore',
           },
         );
         final exploreData = exploreResp.data;
         if (exploreData != null) {
-          sections.addAll(InnerTubeParsers.parseHomeFeed(exploreData));
+          addUnique(InnerTubeParsers.parseHomeFeed(exploreData));
         }
       } catch (_) {}
     }
@@ -56,7 +138,7 @@ class InnerTubeService {
     final response = await _dio.post<Map<String, dynamic>>(
       '/search',
       data: <String, dynamic>{
-        'context': DioClient.innerTubeContext,
+        'context': _context,
         'query': trimmed,
       },
     );
@@ -77,7 +159,7 @@ class InnerTubeService {
       final response = await _dio.post<Map<String, dynamic>>(
         '/browse',
         data: <String, dynamic>{
-          'context': DioClient.innerTubeContext,
+          'context': _context,
           'browseId': browseId,
           if (params != null && params.isNotEmpty) 'params': params,
         },
@@ -113,7 +195,7 @@ class InnerTubeService {
     final response = await _dio.post<Map<String, dynamic>>(
       '/browse',
       data: <String, dynamic>{
-        'context': DioClient.innerTubeContext,
+        'context': _context,
         'browseId': normalizedId,
       },
     );
@@ -135,7 +217,7 @@ class InnerTubeService {
       final response = await _dio.post<Map<String, dynamic>>(
         '/next',
         data: <String, dynamic>{
-          'context': DioClient.innerTubeContext,
+          'context': _context,
           'playlistId': cleanId,
         },
       );
@@ -151,7 +233,7 @@ class InnerTubeService {
     final response = await _dio.post<Map<String, dynamic>>(
       '/next',
       data: <String, dynamic>{
-        'context': DioClient.innerTubeContext,
+        'context': _context,
         'videoId': videoId,
       },
     );
@@ -168,7 +250,7 @@ class InnerTubeService {
     final response = await _dio.post<Map<String, dynamic>>(
       '/browse',
       data: <String, dynamic>{
-        'context': DioClient.innerTubeContext,
+        'context': _context,
         'browseId': 'FEmusic_liked_playlists',
       },
     );
@@ -183,7 +265,9 @@ class InnerTubeService {
       final response = await _dio.post<Map<String, dynamic>>(
         '/account/account_menu',
         data: <String, dynamic>{
-          'context': DioClient.innerTubeContext,
+          'context': _context,
+          'deviceTheme': 'DEVICE_THEME_SUPPORTED',
+          'userInterfaceTheme': 'USER_INTERFACE_THEME_DARK',
         },
       );
       final data = response.data;
@@ -204,7 +288,7 @@ class InnerTubeService {
       await _dio.post<Map<String, dynamic>>(
         like ? '/like/like' : '/like/removelike',
         data: <String, dynamic>{
-          'context': DioClient.innerTubeContext,
+          'context': _context,
           'target': {'videoId': videoId},
         },
       );

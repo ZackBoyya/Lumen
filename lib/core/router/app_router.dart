@@ -2,7 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/innertube/ytm_auth_service.dart';
 import '../../data/repositories/repository_providers.dart';
+import '../../features/auth/ytm_login_sheet.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/library/library_screen.dart';
 import '../../features/player/floating_mini_player.dart';
@@ -12,6 +14,8 @@ import '../../features/player/stats_for_nerds_modal.dart';
 import '../../features/player/synced_lyrics_view.dart';
 import '../../features/search/search_screen.dart';
 import '../theme/app_theme.dart';
+import '../update/app_update_dialog.dart';
+import '../update/app_update_service.dart';
 import '../widgets/floating_bottom_bar.dart';
 import '../widgets/glass_widgets.dart';
 
@@ -54,7 +58,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   );
 });
 
-class LumenShellScaffold extends ConsumerWidget {
+class LumenShellScaffold extends ConsumerStatefulWidget {
   const LumenShellScaffold({
     super.key,
     required this.navigationShell,
@@ -69,7 +73,61 @@ class LumenShellScaffold extends ConsumerWidget {
   final VoidCallback? onOpenStatsModal;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<LumenShellScaffold> createState() => _LumenShellScaffoldState();
+}
+
+class _LumenShellScaffoldState extends ConsumerState<LumenShellScaffold> {
+  bool _checkedUpdate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkForAppUpdate();
+      _refreshAccountProfileIfNeeded();
+    });
+  }
+
+  Future<void> _refreshAccountProfileIfNeeded() async {
+    if (!mounted) return;
+    var auth = ref.read(ytmAuthProvider);
+    if (!auth.isSignedIn) return;
+
+    // Upgrade legacy document.cookie sessions to include HttpOnly cookies
+    // from Android's WebView CookieManager so personalized Home works.
+    if (!YtmWebCookieBridge.hasFullAuthCookies(auth.cookie)) {
+      final nativeCookies = await YtmWebCookieBridge.readFullYouTubeCookies();
+      if (nativeCookies.isNotEmpty &&
+          YtmAuthNotifier.extractSapisid(nativeCookies).isNotEmpty &&
+          YtmWebCookieBridge.hasFullAuthCookies(nativeCookies)) {
+        await ref.read(ytmAuthProvider.notifier).saveCookie(nativeCookies);
+        auth = ref.read(ytmAuthProvider);
+      }
+    }
+
+    if (auth.avatarUrl.isEmpty ||
+        auth.accountName.isEmpty ||
+        auth.accountName == 'YouTube Music' ||
+        auth.accountHandle.isEmpty) {
+      await ref.read(ytmSyncControllerProvider).refreshAccountProfile();
+    }
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    if (_checkedUpdate || !mounted) return;
+    _checkedUpdate = true;
+    final service = ref.read(appUpdateServiceProvider);
+    final update = await service.checkForUpdate();
+    if (!mounted || update == null) return;
+    await AppUpdateDialog.show(
+      context,
+      update,
+      onOpenUrl: service.openDownloadUrl,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).padding.bottom;
     ref.listen<String?>(playbackErrorProvider, (_, message) {
       if (message != null && message.isNotEmpty) {
@@ -124,7 +182,7 @@ class LumenShellScaffold extends ConsumerWidget {
 
           SafeArea(
             bottom: false,
-            child: navigationShell,
+            child: widget.navigationShell,
           ),
 
           // Floating Frosted-Glass Mini-Player
@@ -147,17 +205,17 @@ class LumenShellScaffold extends ConsumerWidget {
                 BottomNavTab(
                     label: 'Library', icon: Icons.library_music_rounded),
               ],
-              selectedIndex: navigationShell.currentIndex,
-              onTabSelected: (idx) => navigationShell.goBranch(idx),
+              selectedIndex: widget.navigationShell.currentIndex,
+              onTabSelected: (idx) => widget.navigationShell.goBranch(idx),
             ),
           ),
 
           // Expandable Full-Screen Now Playing Sheet
           NowPlayingScreen(
-            lyricsBuilder: lyricsBuilder ?? (_) => const SyncedLyricsView(),
-            queueBuilder: queueBuilder ?? (_) => const QueueBottomSheet(),
+            lyricsBuilder: widget.lyricsBuilder ?? (_) => const SyncedLyricsView(),
+            queueBuilder: widget.queueBuilder ?? (_) => const QueueBottomSheet(),
             onOpenStatsModal:
-                onOpenStatsModal ?? () => StatsForNerdsModal.show(context),
+                widget.onOpenStatsModal ?? () => StatsForNerdsModal.show(context),
           ),
         ],
       ),

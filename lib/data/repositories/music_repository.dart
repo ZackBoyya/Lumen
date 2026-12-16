@@ -43,6 +43,7 @@ class MusicRepository {
   Future<Track?> resolvePlayableTrack(
     Track track, {
     bool preferOpus = true,
+    int? maxBitrateKbps,
     bool forceRefresh = false,
   }) async {
     final stored = await _database.getTrackById(track.id);
@@ -53,6 +54,7 @@ class MusicRepository {
     final resolved = await _streamResolver.resolveTrackStream(
       track,
       preferOpus: preferOpus,
+      maxBitrateKbps: maxBitrateKbps,
       forceRefresh: forceRefresh,
     );
     if (resolved == null) return null;

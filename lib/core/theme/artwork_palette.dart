@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:palette_generator/palette_generator.dart';
 
+import '../../data/repositories/repository_providers.dart';
 import '../../player/player_providers.dart';
 
 class ArtworkPalette {
@@ -24,7 +25,8 @@ class ArtworkPalette {
 }
 
 final artworkPaletteProvider = FutureProvider<ArtworkPalette>((ref) async {
-  final track = ref.watch(currentTrackProvider).valueOrNull;
+  final track = ref.watch(resolvingTrackProvider) ??
+      ref.watch(currentTrackProvider).valueOrNull;
   if (track == null || track.artworkUrl.isEmpty) {
     return ArtworkPalette.fallback;
   }
